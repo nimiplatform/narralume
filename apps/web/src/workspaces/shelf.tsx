@@ -1,7 +1,8 @@
 import "./shelf/shelf.css";
+import { isNimiRuntimeBuild } from "../nimi/env";
 
-/* 在线体验站（VITE_TRIAL_MODE）声明数据本机边界（M5）。 */
-const trialMode = import.meta.env.VITE_TRIAL_MODE === "1";
+/* 在线体验站（VITE_TRIAL_MODE）声明数据本机边界（M5）；Nimi 构建永久关闭。 */
+const trialMode = !isNimiRuntimeBuild() && import.meta.env.VITE_TRIAL_MODE === "1";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AUTOMATION_DEFAULTS } from "@narralume/contracts";

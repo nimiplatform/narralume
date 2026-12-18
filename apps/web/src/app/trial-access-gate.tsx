@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { getLocale, translate, useI18n } from "../i18n";
+import { isNimiRuntimeBuild } from "../nimi/env";
 
 import "./trial-access-gate.css";
 
 const TURNSTILE_SCRIPT =
   "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 const NETWORK_TIMEOUT_MS = 10_000;
-const trialMode = import.meta.env.VITE_TRIAL_MODE === "1";
+const trialMode = !isNimiRuntimeBuild() && import.meta.env.VITE_TRIAL_MODE === "1";
 
 interface TurnstileApi {
   remove(widgetId: string): void;

@@ -14,6 +14,12 @@ export interface SqliteStatement {
   all(...params: unknown[]): unknown[];
 }
 
+export interface SqliteWalCheckpointResult {
+  busy: number;
+  log: number;
+  checkpointed: number;
+}
+
 export interface SqliteRawDatabase {
   prepare(sql: string): SqliteStatement;
   exec(sql: string): void;
@@ -21,7 +27,23 @@ export interface SqliteRawDatabase {
   /**
    * 导出整个数据库的字节（下载我的库，D6）。Node 驱动暂未实现——
    * Node 侧走备份服务（VACUUM INTO + 完整性校验）；浏览器 sahpool
-   * 驱动用 pool 的 exportFile。
+   * 驱动先执行 PRAGMA wal_checkpoint(TRUNCATE) 再用 pool 的 exportFile。
    */
   exportBytes?(): Promise<Uint8Array>;
+  /**
+   * 显式执行 PRAGMA wal_checkpoint(TRUNCATE) 并校验 busy === 0，
+   * 返回完全一致的主库字节与 checkpoint 结果，供 Runtime 托管持久化使用。
+   */
+  checkpointAndExportBytes?(): Promise<{
+    bytes: Uint8Array;
+    checkpoint: SqliteWalCheckpointResult;
+  }>;
+  /**
+   * 关闭当前数据库连接并彻底清空隔离的浏览器 OPFS 工作池（用于退出、撤权与账号切换）。
+   */
+  wipePool?(): Promise<void>;
+  /**
+   * 关闭连接并释放 OPFS 句柄但不删除数据（用于平滑重启/切换工作库）。
+   */
+  releasePool?(): Promise<void>;
 }

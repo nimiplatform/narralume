@@ -1,23 +1,26 @@
 /**
  * M3 双驱动传输层：api.ts 的三个底层助手（requestJson / requestVoid /
  * 裸 fetch）经此分发——server 模式走相对路径 fetch（现状不变），local
- * 模式走内核 kernelRequest。驱动在首次真正需要分发时探测 /api/health
- * 并缓存，localStorage("narralume:driver") 可显式覆盖。
+ * 模式走内核 kernelRequest。
  *
- * 探测有意懒执行：单元测试（jsdom stub fetch）与首屏渲染都不应被
- * 一次主动探测打扰。
+ * 在 Nimi 双端构建（managed-web / web）中永久锁定浏览器 local 内核模式，
+ * 绝不探测 /api/health（防止 SPA fallback 误判存在 Node 服务），也不启用
+ * 上游 demo/trial 中继限制。
  */
+
+import { isNimiRuntimeBuild } from "../nimi/env";
 
 export type DriverMode = "server" | "local" | "pending";
 
 const DRIVER_KEY = "narralume:driver";
-const trialMode = import.meta.env.VITE_TRIAL_MODE === "1";
+const trialMode = !isNimiRuntimeBuild() && import.meta.env.VITE_TRIAL_MODE === "1";
 
 let mode: DriverMode = "pending";
 let probe: Promise<DriverMode> | null = null;
 const modeListeners = new Set<(mode: DriverMode) => void>();
 
 export function currentDriverMode(): DriverMode {
+  if (isNimiRuntimeBuild()) return "local";
   return mode;
 }
 
@@ -34,8 +37,18 @@ function setMode(next: DriverMode): void {
   for (const listener of modeListeners) listener(mode);
 }
 
-/** 探测：显式覆盖优先，否则 fetch /api/health（1.5s 超时）判定。 */
+/** 测试辅助：重置探测缓存（仅用于单元测试）。 */
+export function resetDriverModeForTests(): void {
+  mode = "pending";
+  probe = null;
+}
+
+/** 探测：Nimi 构建锁定 local；其余按显式覆盖或 /api/health 探测判定。 */
 export function resolveDriverMode(): Promise<DriverMode> {
+  if (isNimiRuntimeBuild()) {
+    setMode("local");
+    return Promise.resolve("local");
+  }
   probe ??= (async () => {
     // Workers Static Assets 的 SPA fallback 会让不存在的 /api/health 也返回
     // index.html 200，不能用它推断存在 Node API。体验构建的架构固定为
@@ -61,7 +74,10 @@ export function resolveDriverMode(): Promise<DriverMode> {
         const response = await fetch("/api/health", {
           signal: controller.signal,
         });
-        setMode(response.ok ? "server" : "local");
+        const contentType = response.headers.get("content-type") ?? "";
+        const isJsonHealth =
+          response.ok && contentType.toLowerCase().includes("application/json");
+        setMode(isJsonHealth ? "server" : "local");
       } finally {
         clearTimeout(timer);
       }
@@ -73,8 +89,9 @@ export function resolveDriverMode(): Promise<DriverMode> {
   return probe;
 }
 
-/** 显式切换（设置页入口）；清除则恢复自动探测。 */
+/** 显式切换（设置页入口，仅非 Nimi 模式生效）；清除则恢复自动探测。 */
 export function setDriverOverride(next: "server" | "local" | null): void {
+  if (isNimiRuntimeBuild()) return;
   if (next === null) {
     try {
       localStorage.removeItem(DRIVER_KEY);
@@ -91,6 +108,7 @@ export function setDriverOverride(next: "server" | "local" | null): void {
 }
 
 export function readDriverOverride(): "server" | "local" | null {
+  if (isNimiRuntimeBuild()) return "local";
   return readOverride();
 }
 
@@ -105,11 +123,10 @@ function readOverride(): "server" | "local" | null {
 }
 
 /**
- * 分发前必须拿到的确定模式：探测完成后返回缓存值；探测进行中则等待
- * （请求场景天然异步，等待是正确语义）。无浏览器宿主（SSR/测试未触发
- * 过探测）时退回 server——与既有相对路径 fetch 行为一致。
+ * 分发前必须拿到的确定模式：Nimi 构建恒返回 local；其余等待探测结果。
  */
 export async function requireResolvedMode(): Promise<"server" | "local"> {
+  if (isNimiRuntimeBuild()) return "local";
   const resolved = await resolveDriverMode();
   return resolved === "pending" ? "server" : resolved;
 }

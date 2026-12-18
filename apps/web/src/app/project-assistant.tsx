@@ -62,6 +62,7 @@ import {
 } from "../lib/labels";
 import { projectWorkspacePath } from "../lib/project-route";
 import { useServerEvents } from "../lib/sse";
+import { isNimiRuntimeBuild } from "../nimi/env";
 
 const CONVERSATION_KEY_PREFIX = "narralume:assistant-conversation:";
 const PROJECT_CONTEXT: AssistantContext = {
@@ -788,6 +789,7 @@ function AssistantModelControls({
     reasoningEffort?: string | null;
   }) => void;
 }) {
+  const nimiMode = isNimiRuntimeBuild();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const { t } = useI18n();
@@ -796,16 +798,19 @@ function AssistantModelControls({
     queryKey: ["assistant-models", "providers"],
     queryFn: ({ signal }) => listProviders(signal),
     staleTime: 30_000,
+    enabled: !nimiMode,
   });
   const modelsQuery = useQuery({
     queryKey: ["assistant-models", "models"],
     queryFn: ({ signal }) => listModels(undefined, signal),
     staleTime: 30_000,
+    enabled: !nimiMode,
   });
   const assignmentsQuery = useQuery({
     queryKey: ["assistant-models", "assignments"],
     queryFn: ({ signal }) => listAssignments(signal),
     staleTime: 30_000,
+    enabled: !nimiMode,
   });
 
   useEffect(() => {
@@ -882,6 +887,14 @@ function AssistantModelControls({
     return [...groups.entries()];
   }, [candidates, providerById]);
   const effort = settings.reasoningEffort ?? "low";
+
+  if (nimiMode) {
+    return (
+      <div className="assistant-model assistant-model--nimi">
+        <nimi-model-pill slot-id="writing" />
+      </div>
+    );
+  }
 
   return (
     <div ref={rootRef} className="assistant-model">

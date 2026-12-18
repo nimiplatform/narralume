@@ -6,6 +6,8 @@
   "scripts": {
     "build": "tsc -b && vite build",
     "bundle": "vite build",
+    "bundle:web": "vite build --mode web",
+    "bundle:web-release": "vite build --mode web-release",
     "bundle:spike": "vite build --config vite.spike.config.ts",
     "dev": "vite --host 127.0.0.1 --port 4318",
     "preview": "vite preview --host 127.0.0.1 --port 4318",
@@ -14,10 +16,14 @@
   },
   "dependencies": {
     "@narralume/contracts": "^0.2.0",
+    "@narralume/domain": "^0.2.0",
     "@narralume/harness": "^0.2.0",
+    "@narralume/llm": "^0.2.0",
     "@narralume/narrative": "^0.2.0",
     "@narralume/persistence": "0.2.0",
     "@narralume/services": "^0.2.0",
+    "@nimiplatform/app-shell": "^0.26.0",
+    "@nimiplatform/sdk": "^0.26.0",
     "@tanstack/react-query": "^5.101.4",
     "dompurify": "^3.4.13",
     "lenis": "^1.3.26",
@@ -31,6 +37,7 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
+    "@nimiplatform/app-tools": "^0.17.0",
     "@testing-library/jest-dom": "^7.0.0",
     "@testing-library/react": "^16.3.2",
     "@types/dompurify": "^3.0.5",
@@ -39,6 +46,6 @@
     "@vitejs/plugin-react": "^6.0.5",
     "axe-core": "^4.13.0",
     "jsdom": "^30.0.1",
-    "vite": "^8.2.1"
+    "vite": "^8.4.2"
   }
 }

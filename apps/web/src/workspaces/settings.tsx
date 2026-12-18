@@ -66,6 +66,9 @@ import {
   wireApiLabel,
 } from "../lib/labels";
 import { projectWorkspacePath } from "../lib/project-route";
+import { isNimiRuntimeBuild } from "../nimi/env";
+import { nimiSessionController } from "../nimi/session-controller";
+import { useNimiLibrary } from "../nimi/use-nimi-library";
 import { PromptTemplatesSection } from "./settings/prompt-templates";
 import { ProductionTools } from "./delivery/production-tools";
 
@@ -100,8 +103,10 @@ type DeleteTarget =
   | { kind: "assignment"; value: AssignmentRole };
 
 export function SettingsWorkspace() {
+  const nimiMode = isNimiRuntimeBuild();
   const queryClient = useQueryClient();
   const { locale, setLocale, t } = useI18n();
+  const isZh = locale === "zh-CN";
   const [searchParams] = useSearchParams();
   const contextProjectId = searchParams.get("project");
   const requestedReturnPath = searchParams.get("return");
@@ -118,16 +123,19 @@ export function SettingsWorkspace() {
     queryKey: ["providers"],
     queryFn: ({ signal }) => listProviders(signal),
     staleTime: 5_000,
+    enabled: !nimiMode,
   });
   const modelsQuery = useQuery({
     queryKey: ["models"],
     queryFn: ({ signal }) => listModels(undefined, signal),
     staleTime: 5_000,
+    enabled: !nimiMode,
   });
   const assignmentsQuery = useQuery({
     queryKey: ["assignments"],
     queryFn: ({ signal }) => listAssignments(signal),
     staleTime: 5_000,
+    enabled: !nimiMode,
   });
   const projectsQuery = useQuery({
     queryKey: ["projects"],
@@ -261,11 +269,15 @@ export function SettingsWorkspace() {
           <span className="settings__band-meta">
             {contextProjectId ? <Link to={returnPath}><ArrowLeft size={12} aria-hidden="true" />{t("settings.backToProject")}</Link> : null}
             <span className="mono">
-              {t("settings.band.counts", {
-                providers: providers.length,
-                models: allModels.length,
-                status: writingAssignment ? t("settings.band.defaultSet") : t("settings.band.defaultUnset"),
-              })}
+              {nimiMode
+                ? isZh
+                  ? "模型与书库设置 · 由 Nimi Center 托管"
+                  : "MODELS & STORAGE · MANAGED VIA NIMI CENTER"
+                : t("settings.band.counts", {
+                    providers: providers.length,
+                    models: allModels.length,
+                    status: writingAssignment ? t("settings.band.defaultSet") : t("settings.band.defaultUnset"),
+                  })}
             </span>
           </span>
         }
@@ -293,27 +305,32 @@ export function SettingsWorkspace() {
         </div>
       </section>
 
-      <section className="settings__section" aria-label={t("settings.generation.label")}>
-        <header className="settings__section-head">
-          <div><p className="mono">GENERATION</p><h2>{t("settings.generation.label")}</h2></div>
-          <p className="settings__section-note">{t("settings.generation.hint")}</p>
-        </header>
-        <div className="settings__roles">
-          {assignmentSourcesPending ? <Skeleton lines={3} /> : assignmentSourcesError ? (
-            <ErrorNote error={assignmentSourcesError} title={t("settings.generation.loadError")} />
-          ) : PRIMARY_ROLES.map(renderRole)}
-        </div>
-        {!assignmentSourcesPending && !assignmentSourcesError ? (
-          <details className="settings__advanced-roles">
-            <summary>{t("settings.generation.advancedSummary")}</summary>
-            <p>{t("settings.generation.advancedHint")}</p>
-            <div className="settings__roles">{ADVANCED_ROLES.map(renderRole)}</div>
-          </details>
-        ) : null}
-      </section>
+      {nimiMode ? (
+        <NimiModelSlotsSection />
+      ) : (
+        <section className="settings__section" aria-label={t("settings.generation.label")}>
+          <header className="settings__section-head">
+            <div><p className="mono">GENERATION</p><h2>{t("settings.generation.label")}</h2></div>
+            <p className="settings__section-note">{t("settings.generation.hint")}</p>
+          </header>
+          <div className="settings__roles">
+            {assignmentSourcesPending ? <Skeleton lines={3} /> : assignmentSourcesError ? (
+              <ErrorNote error={assignmentSourcesError} title={t("settings.generation.loadError")} />
+            ) : PRIMARY_ROLES.map(renderRole)}
+          </div>
+          {!assignmentSourcesPending && !assignmentSourcesError ? (
+            <details className="settings__advanced-roles">
+              <summary>{t("settings.generation.advancedSummary")}</summary>
+              <p>{t("settings.generation.advancedHint")}</p>
+              <div className="settings__roles">{ADVANCED_ROLES.map(renderRole)}</div>
+            </details>
+          ) : null}
+        </section>
+      )}
 
       <PromptTemplatesSection />
 
+      {nimiMode ? null : (
       <details className="settings__channel-management" aria-label={t("settings.channels.label")}>
         <summary>
           <span className="settings__channel-summary-copy">
@@ -411,12 +428,13 @@ export function SettingsWorkspace() {
         </section>
         </div>
       </details>
+      )}
 
       <section className="settings__section" aria-label={t("settings.tools.label")}>
         <header className="settings__section-head">
           <div><p className="mono">ADVANCED</p><h2>{t("settings.tools.label")}</h2></div>
           <p className="settings__section-note">
-            {trialMode ? t("settings.tools.hintTrial") : t("settings.tools.hintFull")}
+            {!nimiMode && trialMode ? t("settings.tools.hintTrial") : t("settings.tools.hintFull")}
           </p>
         </header>
         <div className="settings__tools-links">
@@ -448,23 +466,27 @@ export function SettingsWorkspace() {
         ) : null}
       </section>
 
-      <section className="settings__section" aria-label={t("settings.driver.label")}>
-        <header className="settings__section-head">
-          <div><p className="mono">DRIVER</p><h2>{t("settings.driver.label")}</h2></div>
-          <p className="settings__section-note">
-            {t("settings.driver.note", {
-              mode: driverMode === "local"
-                ? t("settings.driver.modeLocal")
-                : driverMode === "server"
-                  ? t("settings.driver.modeServer")
-                  : t("settings.driver.modeProbing"),
-            })}
-          </p>
-        </header>
-        <DriverSwitch />
-      </section>
+      {nimiMode ? (
+        <NimiStorageSection />
+      ) : (
+        <section className="settings__section" aria-label={t("settings.driver.label")}>
+          <header className="settings__section-head">
+            <div><p className="mono">DRIVER</p><h2>{t("settings.driver.label")}</h2></div>
+            <p className="settings__section-note">
+              {t("settings.driver.note", {
+                mode: driverMode === "local"
+                  ? t("settings.driver.modeLocal")
+                  : driverMode === "server"
+                    ? t("settings.driver.modeServer")
+                    : t("settings.driver.modeProbing"),
+              })}
+            </p>
+          </header>
+          <DriverSwitch />
+        </section>
+      )}
 
-      {trialMode ? null : <SystemBackupsSection />}
+      {nimiMode || trialMode ? null : <SystemBackupsSection />}
 
       {deleteTarget ? (
         <ConfirmDialog
@@ -1025,4 +1047,270 @@ function safeProjectReturnPath(projectId: string | null, requestedPath: string |
   return requestedPath?.startsWith(projectRoot)
     ? requestedPath
     : `${projectRoot}overview`;
+}
+
+function NimiModelSlotsSection() {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const slots: Array<{
+    slotId: "writing" | "planning" | "review" | "embedding";
+    title: string;
+    badge: string;
+    note: string;
+  }> = [
+    {
+      slotId: "writing",
+      title: isZh ? "写作（默认生成模型）" : "Writing (Default Generation)",
+      badge: isZh ? "必需" : "REQUIRED",
+      note: isZh
+        ? "用于章节写作、续写、选区改写、角色共创与项目助手；未单独覆盖时亦供规划与审稿继承。"
+        : "Drives chapter drafting, continuation, selection edits, co-creation, and assistant; inherited by planning and review when unset.",
+    },
+    {
+      slotId: "planning",
+      title: isZh ? "规划与故事建基" : "Planning & Story Foundation",
+      badge: isZh ? "可选 · 默认继承写作" : "OPTIONAL · INHERITS WRITING",
+      note: isZh
+        ? "用于建书纲要、场景规划、设定候选提取与长篇自动推演。"
+        : "Used for book foundation, scene plans, canon extraction, and autopilot planning.",
+    },
+    {
+      slotId: "review",
+      title: isZh ? "审稿与一致性校验" : "Editorial Review & Consistency",
+      badge: isZh ? "可选 · 默认继承写作" : "OPTIONAL · INHERITS WRITING",
+      note: isZh
+        ? "用于章节审稿评分、事实一致性检查与修订提案生成。"
+        : "Used for chapter review rubrics, continuity audits, and revision proposals.",
+    },
+    {
+      slotId: "embedding",
+      title: isZh ? "语义向量检索" : "Semantic Embedding Recall",
+      badge: isZh ? "可选 · 未配置自动回退全文召回" : "OPTIONAL · FTS/ENTITY FALLBACK",
+      note: isZh
+        ? "配置后启用长篇语义相似度召回；未配置时自动保留 SQLite FTS 全文与实体检索，无需重排模型。"
+        : "Enables semantic vector recall across long manuscripts; when unset, NarraLume cleanly uses SQLite FTS and entity recall without rerank.",
+    },
+  ];
+
+  return (
+    <section
+      className="settings__section"
+      aria-label={isZh ? "Nimi AI 模型槽位" : "Nimi AI Model Slots"}
+    >
+      <header className="settings__section-head">
+        <div>
+          <p className="mono">NIMI AI SLOTS</p>
+          <h2>{isZh ? "Nimi Center 模型槽位" : "Nimi Center Model Slots"}</h2>
+        </div>
+        <p className="settings__section-note">
+          {isZh
+            ? "所有模型连接、路由与凭据均由 Nimi Center 统一托管，叙灯不保存任何第三方 API 密钥。点击下方胶囊即可在 Nimi Center 中绑定或切换模型。"
+            : "All model routing and credentials are managed by Nimi Center. NarraLume stores zero third-party API keys. Click any slot pill below to bind or switch models."}
+        </p>
+      </header>
+      <div className="nimi-slots-grid">
+        {slots.map((slot) => (
+          <article key={slot.slotId} className="nimi-slot-card">
+            <div className="nimi-slot-card__head">
+              <h3 className="nimi-slot-card__title">{slot.title}</h3>
+              <span className="nimi-slot-card__badge mono">{slot.badge}</span>
+            </div>
+            <p className="nimi-slot-card__note">{slot.note}</p>
+            <div className="nimi-slot-card__pill">
+              <nimi-model-pill slot-id={slot.slotId} />
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function NimiStorageSection() {
+  const { locale, t } = useI18n();
+  const isZh = locale === "zh-CN";
+  const snapshot = useNimiLibrary();
+  const [busy, setBusy] = useState(false);
+
+  const downloadMutation = useMutation({
+    mutationFn: async () => {
+      const { blob, filename } = await downloadLibraryDatabase();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename ?? "narralume.sqlite";
+      anchor.click();
+      URL.revokeObjectURL(url);
+    },
+  });
+
+  const runAction = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await work();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isGuest = snapshot.mode === "guest";
+  const isConflict = snapshot.syncState === "conflict";
+  const isInProgress =
+    busy ||
+    snapshot.syncState === "hydrating" ||
+    snapshot.syncState === "syncing";
+
+  const postureHeadline = isGuest
+    ? isZh
+      ? "本地访客草稿（未同步到 Nimi PC）"
+      : "Local Guest Draft (not synced to Nimi PC)"
+    : isZh
+      ? `Nimi PC 托管书库${snapshot.accountLabel ? ` · ${snapshot.accountLabel}` : ""}`
+      : `Nimi PC Managed Library${snapshot.accountLabel ? ` · ${snapshot.accountLabel}` : ""}`;
+
+  let postureDetail = "";
+  if (isGuest) {
+    postureDetail = isZh
+      ? "当前仅保存在浏览器隔离的本地访客书库（OPFS）中，可随时导出或连接 Nimi PC 后选择导入。"
+      : "Saved only in your isolated browser guest library (OPFS). Export anytime or connect Nimi PC to choose whether to import.";
+  } else if (snapshot.syncState === "hydrating") {
+    postureDetail = isZh
+      ? "正在从 Nimi PC 载入账户托管书库…"
+      : "Loading your managed library from Nimi PC…";
+  } else if (snapshot.syncState === "syncing") {
+    postureDetail = isZh
+      ? "正在向 Nimi PC 确认持久化…"
+      : "Confirming durable persistence to Nimi PC…";
+  } else if (snapshot.syncState === "confirmed") {
+    postureDetail = snapshot.lastConfirmedAt
+      ? isZh
+        ? `已确认持久化 · 修订 #${snapshot.revision} · 上次确认 ${formatRelativeDate(snapshot.lastConfirmedAt)}`
+        : `Persisted to Nimi PC · Rev #${snapshot.revision} · Last confirmed ${formatRelativeDate(snapshot.lastConfirmedAt)}`
+      : isZh
+        ? `已与 Nimi PC 同步 · 修订 #${snapshot.revision}`
+        : `Synced with Nimi PC · Rev #${snapshot.revision}`;
+  } else if (snapshot.syncState === "dirty-offline") {
+    postureDetail = snapshot.dirty
+      ? isZh
+        ? "Nimi PC 暂时断开，未同步修改保留在本机账户工作副本中。"
+        : "Nimi PC is temporarily disconnected; uncommitted edits remain in your local working copy."
+      : isZh
+        ? "Nimi PC 暂时断开，待重新连接后可继续自动持久化。"
+        : "Nimi PC is temporarily disconnected; automatic persistence will resume on reconnect.";
+  } else if (snapshot.syncState === "conflict") {
+    postureDetail = isZh
+      ? "检测到另一端已更新托管书库。本机与远端副本均已保留，请在下方选择保留方式。"
+      : "Another session updated your managed library. Both local and remote copies are preserved — choose how to resolve below.";
+  } else if (snapshot.syncState === "error") {
+    postureDetail =
+      snapshot.lastError ??
+      (isZh
+        ? "持久化到 Nimi PC 失败，请重试同步。"
+        : "Failed to persist to Nimi PC. Retry syncing below.");
+  }
+
+  return (
+    <section
+      className="settings__section"
+      aria-label={isZh ? "书库存储与持久化" : "Library Storage & Persistence"}
+    >
+      <header className="settings__section-head">
+        <div>
+          <p className="mono">NIMI STORAGE</p>
+          <h2>{isZh ? "书库存储与 Nimi PC 同步" : "Library Storage & Nimi PC Sync"}</h2>
+        </div>
+        <p className="settings__section-note">
+          {isGuest
+            ? isZh
+              ? "当前使用隔离的浏览器本地访客书库（OPFS）。连接 Nimi PC 后将切换至账户专属托管书库，并由你显式决定是否导入访客草稿。"
+              : "Using the isolated browser guest library (OPFS). Connecting Nimi PC switches to your account-isolated managed library with an explicit guest-draft import prompt."
+            : isZh
+              ? "当前使用账户隔离的 OPFS 工作副本，并在保存、采纳修订与任务检查点后向 Nimi PC 托管存储确认持久化（导出前自动执行 WAL 检查点并清除凭据）。"
+              : "Using an account-isolated OPFS working replica with confirmed WAL-checkpointed durable persistence to your Nimi PC managed library (zero credentials persisted)."}
+        </p>
+      </header>
+      <div
+        className="settings__nimi-storage"
+        data-mode={snapshot.mode}
+        data-state={snapshot.syncState}
+      >
+        <div className="settings__nimi-storage-status">
+          <div className="settings__nimi-storage-head">
+            <span className="settings__nimi-storage-dot" aria-hidden="true" />
+            <strong className="settings__nimi-storage-title">
+              {postureHeadline}
+            </strong>
+          </div>
+          <p className="settings__nimi-storage-detail">{postureDetail}</p>
+        </div>
+        <div className="settings__tools-links">
+          {isConflict ? (
+            <>
+              <button
+                type="button"
+                className="btn btn--primary"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(() =>
+                    nimiSessionController.resolveConflictKeepLocal(),
+                  )
+                }
+              >
+                {isZh ? "保留本机修改" : "Keep Local Copy"}
+              </button>
+              <button
+                type="button"
+                className="settings__tool-link"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(() =>
+                    nimiSessionController.resolveConflictUseRemote(),
+                  )
+                }
+              >
+                {isZh ? "采用 Nimi PC 版本" : "Load Nimi PC Version"}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="settings__tool-link"
+              disabled={isInProgress}
+              onClick={() =>
+                void runAction(() =>
+                  nimiSessionController.requestSyncToNimiPc(
+                    isZh ? "同步到 Nimi PC" : "Sync to Nimi PC",
+                  ),
+                )
+              }
+            >
+              {isInProgress
+                ? isZh
+                  ? "正在同步…"
+                  : "Syncing…"
+                : isZh
+                  ? "同步到 Nimi PC"
+                  : "Sync to Nimi PC"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="settings__tool-link"
+            disabled={downloadMutation.isPending}
+            onClick={() => downloadMutation.mutate()}
+          >
+            {downloadMutation.isPending
+              ? t("settings.driver.downloading")
+              : t("settings.driver.downloadAction")}
+          </button>
+        </div>
+        {downloadMutation.isError ? (
+          <ErrorNote
+            error={downloadMutation.error}
+            title={t("settings.driver.exportErrorTitle")}
+          />
+        ) : null}
+      </div>
+    </section>
+  );
 }

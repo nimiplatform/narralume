@@ -63,13 +63,14 @@ import {
   DEMO_RELAY_PROVIDER_ID,
   TRIAL_RELAY_AUTOPILOT_CHAPTER_LIMIT,
 } from "../lib/trial-policy";
+import { isNimiRuntimeBuild } from "../nimi/env";
 
 /* 后台会自行推进、需要轮询收敛的会话状态；慢启动的 pending 也在其列。
    paused / awaiting_user / failed 由用户动作驱动，动作完成后已 invalidate。 */
 const SESSION_PROGRESSING_STATUSES = ["pending", "planning", "running"];
 /* 进行中的建书 Run：候选可能在 Run 推进期间才写入，候选列表要跟着轮询。 */
 const FOUNDATION_RUN_ACTIVE_STATUSES = ["pending", "running", "failed_recoverable"];
-const trialMode = import.meta.env.VITE_TRIAL_MODE === "1";
+const trialMode = !isNimiRuntimeBuild() && import.meta.env.VITE_TRIAL_MODE === "1";
 
 export function AutopilotWorkspace() {
   const { t } = useI18n();

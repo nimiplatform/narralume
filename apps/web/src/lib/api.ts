@@ -50,6 +50,7 @@ import {
   type WireApi,
 } from "@narralume/contracts";
 
+import { getNimiShell } from "@nimiplatform/app-shell";
 import { kernelRequest } from "../kernel/kernel-client";
 import { getLocale, translate, type MessageKey } from "../i18n";
 import { errors as zhErrors } from "../i18n/zh/errors";
@@ -58,6 +59,14 @@ import {
   readDriverOverride,
   requireResolvedMode,
 } from "../kernel/transport";
+import { matchAiRouteGuard } from "../nimi/ai-route-guard";
+import {
+  guardNimiRuntime,
+  isNimiConnectionRequiredError,
+  isNimiRuntimeBuild,
+  NimiConnectionRequiredError,
+  resolveEffectiveTextSlotId,
+} from "../nimi/env";
 
 // 直接复用合约导出，供给 / 运行详情等工作区与后端保持同一份类型真相。
 export { MIN_VIABLE_PARTIAL_CHARACTERS };
@@ -119,6 +128,9 @@ export class ApiError extends Error {
 }
 
 export function apiErrorMessage(error: unknown): string {
+  if (isNimiConnectionRequiredError(error)) {
+    return error.message;
+  }
   if (error instanceof ApiError) {
     const key = errorLookupKey(`message.${errorCodeKey(error.code)}`);
     if (key) return translate(getLocale(), key);
@@ -3610,8 +3622,33 @@ async function transportRequest(
 ): Promise<{ status: number; headers: Record<string, string>; body: unknown }> {
   const mode = await requireResolvedMode();
   if (mode === "local") {
+    const method = (init.method ?? "GET") as
+      | "GET"
+      | "POST"
+      | "PUT"
+      | "PATCH"
+      | "DELETE";
+    if (isNimiRuntimeBuild()) {
+      const guardMatch = matchAiRouteGuard(method, input, init.body);
+      if (guardMatch) {
+        const effectiveSlotId = resolveEffectiveTextSlotId(
+          getNimiShell(),
+          guardMatch.slotId,
+        );
+        const runtime = await guardNimiRuntime({
+          feature: guardMatch.feature,
+          action: "ai",
+          slotId: effectiveSlotId,
+        });
+        if (!runtime.ok) {
+          throw new NimiConnectionRequiredError(runtime, {
+            feature: guardMatch.feature,
+          });
+        }
+      }
+    }
     return kernelRequest({
-      method: (init.method ?? "GET") as "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+      method,
       path: input,
       body: init.body,
       headers: init.headers as Record<string, string> | undefined,

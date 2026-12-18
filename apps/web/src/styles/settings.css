@@ -317,3 +317,63 @@
   display: flex;
   gap: 0.5rem;
 }
+
+/* ---- Nimi 书库存储与持久化状态卡 --------------------------------------- */
+.settings__nimi-storage {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem 1.15rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-lift-soft);
+}
+.settings__nimi-storage[data-state="conflict"],
+.settings__nimi-storage[data-state="error"],
+.settings__nimi-storage[data-state="dirty-offline"] {
+  border-color: var(--vera-hairline);
+}
+.settings__nimi-storage-status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.settings__nimi-storage-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.settings__nimi-storage-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ink-faint);
+}
+.settings__nimi-storage[data-mode="nimi-account"][data-state="confirmed"]
+  .settings__nimi-storage-dot {
+  background: var(--canon);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--canon) 18%, transparent);
+}
+.settings__nimi-storage[data-state="syncing"] .settings__nimi-storage-dot,
+.settings__nimi-storage[data-state="hydrating"] .settings__nimi-storage-dot {
+  background: var(--branch);
+}
+.settings__nimi-storage[data-state="conflict"] .settings__nimi-storage-dot,
+.settings__nimi-storage[data-state="error"] .settings__nimi-storage-dot,
+.settings__nimi-storage[data-state="dirty-offline"]
+  .settings__nimi-storage-dot {
+  background: var(--vera);
+}
+.settings__nimi-storage-title {
+  font-family: var(--font-serif);
+  font-size: 0.96rem;
+  color: var(--ink);
+}
+.settings__nimi-storage-detail {
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 0.8rem;
+  line-height: 1.65;
+}

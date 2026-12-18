@@ -7,7 +7,12 @@
 node_modules/
 .npm/
 .turbo/
+.vite/
 dist/
+dist-web/
+apps/web/dist-web/
+.nimi/local/
+.local/
 coverage/
 playwright-report/
 test-results/
@@ -34,6 +39,5 @@ Thumbs.db
 
 # 内部文档与工具：保留在研发仓库 docs/internal/，公开快照（复制目录后重新
 # git init）时由 git add 自动排除整个目录。
-AGENTS.md
 /skills/
 docs/internal/

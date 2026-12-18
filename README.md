@@ -18,6 +18,8 @@ NarraLume keeps that work in one writing environment. You can maintain structure
 
 It is a complete manual writing tool first and an AI-assisted tool second. Creating books, importing manuscripts, organizing the story, writing, exporting, and backing up do not require a model. The interface supports both Chinese and English; you can switch it at any time under Settings → Interface language.
 
+> **Nimi Dual-Carrier Adaptation (`managed-web` + `web`):** Adapted from upstream [abligail/narralume](https://github.com/abligail/narralume) at commit `f9f3f7f0d4a79fde23519b8d7817927a558450ee` (Apache-2.0). Runs locked to the browser `local` SQLite/OPFS kernel in `guest-preview` mode with on-demand `requireNimiRuntime` gating, Worker-to-Main typed `@nimiplatform/app-shell` / `@nimiplatform/sdk` model routing (`writing`, `planning`, `review`, optional `embedding`), WAL-checkpointed durable persistence via Runtime `assets` + `expectedSha256` atomic manifests, and browser restart orphan-run interruption. User-facing Home introductions live in [NIMI_APP.md](NIMI_APP.md) and [NIMI_APP.zh.md](NIMI_APP.zh.md).
+
 ## How it approaches long-form writing
 
 | Principle                                          | NarraLume's approach                                                                                                                                   |

@@ -7,8 +7,11 @@ export default tseslint.config(
   {
     ignores: [
       "**/dist/**",
+      "**/dist-web/**",
+      "**/.vite/**",
       "**/coverage/**",
       "**/node_modules/**",
+      ".nimi/**",
       ".tmp/**",
       "playwright-report/**",
       "test-results/**",

@@ -170,6 +170,11 @@ const BundleSchema = z.object({
     .default([]),
   longGoals: z.array(z.record(z.string(), z.unknown())).default([]),
   runs: z.array(z.record(z.string(), z.unknown())).default([]),
+  runSteps: z.array(z.record(z.string(), z.unknown())).default([]),
+  runStreams: z.array(z.record(z.string(), z.unknown())).default([]),
+  editProposals: z.array(z.record(z.string(), z.unknown())).default([]),
+  revisionProposals: z.array(z.record(z.string(), z.unknown())).default([]),
+  canonChangeSets: z.array(z.record(z.string(), z.unknown())).default([]),
 });
 
 export type NarrativeBundle = z.infer<typeof BundleSchema>;
@@ -852,6 +857,39 @@ export class DeliveryService {
           projectId,
         )
       : [];
+    const runSteps = options.includeRuns
+      ? records(
+          this.database,
+          `SELECT rs.* FROM run_steps rs
+           JOIN runs r ON r.id = rs.run_id
+           WHERE r.project_id = ? ORDER BY r.created_at, rs.ordinal`,
+          projectId,
+        )
+      : [];
+    const runStreams = options.includeRuns
+      ? records(
+          this.database,
+          `SELECT rsa.* FROM run_stream_attempts rsa
+           JOIN runs r ON r.id = rsa.run_id
+           WHERE r.project_id = ? ORDER BY rsa.updated_at`,
+          projectId,
+        )
+      : [];
+    const editProposals = records(
+      this.database,
+      "SELECT * FROM edit_proposals WHERE project_id = ? ORDER BY created_at",
+      projectId,
+    );
+    const revisionProposals = records(
+      this.database,
+      "SELECT * FROM revision_proposals WHERE project_id = ? ORDER BY created_at",
+      projectId,
+    );
+    const canonChangeSets = records(
+      this.database,
+      "SELECT * FROM canon_change_sets WHERE project_id = ? ORDER BY created_at",
+      projectId,
+    );
     const counts: BundleCounts = BundleCountsSchema.parse({
       outline: outline.length,
       entities: entities.length,
@@ -937,6 +975,11 @@ export class DeliveryService {
       assistant,
       longGoals,
       runs,
+      runSteps,
+      runStreams,
+      editProposals,
+      revisionProposals,
+      canonChangeSets,
     });
   }
 
@@ -2771,6 +2814,324 @@ export class DeliveryService {
         );
       restoredLongGoals += 1;
     }
+    const runMap = new Map<string, string>();
+    const stepMap = new Map<string, string>();
+    const ensureHistoricalRun = (oldRunId: string): string => {
+      const existing = runMap.get(oldRunId);
+      if (existing) return existing;
+      const newRunId = randomUuid();
+      runMap.set(oldRunId, newRunId);
+      this.database.raw
+        .prepare(
+          `INSERT INTO runs(
+            id, project_id, recipe, mode, status, policy_json, current_step_id,
+            started_at, finished_at, created_at, updated_at, recipe_version,
+            target_outline_node_id, budget_used_json,
+            revision_cycle, pause_requested, cancel_requested, lease_owner,
+            lease_expires_at, version
+          ) VALUES (?, ?, 'restored-history', 'manual', 'cancelled', '{}', NULL, ?, ?, ?, ?, 1, NULL, '{"inputTokens":0,"outputTokens":0,"calls":0,"costUsd":0,"wallTimeMs":0}', 0, 0, 0, NULL, NULL, 0)`,
+        )
+        .run(newRunId, projectId, now, now, now, now);
+      return newRunId;
+    };
+    const ensureHistoricalStep = (oldRunId: string, oldStepId: string): string => {
+      const existing = stepMap.get(oldStepId);
+      if (existing) return existing;
+      const newRunId = ensureHistoricalRun(oldRunId);
+      const newStepId = randomUuid();
+      stepMap.set(oldStepId, newStepId);
+      this.database.raw
+        .prepare(
+          `INSERT INTO run_steps(
+            id, run_id, ordinal, kind, status, idempotency_key, input_hash,
+            output_artifact_json, error_json, attempt, started_at, finished_at,
+            created_at, cycle, max_attempts, output_hash, updated_at
+          ) VALUES (?, ?, ?, 'restored.history', 'cancelled', ?, NULL, NULL, NULL, 1, ?, ?, ?, 0, 1, NULL, ?)`,
+        )
+        .run(
+          newStepId,
+          newRunId,
+          stepMap.size,
+          `restored:${newStepId}`,
+          now,
+          now,
+          now,
+          now,
+        );
+      return newStepId;
+    };
+
+    // Restore historical/interrupted runs read-only (NO run_jobs queued!),
+    // preserving interrupted run markers and partial streams without ever
+    // re-enqueueing external billed runs on restore.
+    for (const source of bundle.runs) {
+      const oldRunId = stringField(source, "id");
+      if (!oldRunId || runMap.has(oldRunId)) continue;
+      const newRunId = randomUuid();
+      runMap.set(oldRunId, newRunId);
+      const rawStatus = stringField(source, "status") ?? "cancelled";
+      const safeStatus =
+        rawStatus === "completed" ||
+        rawStatus === "failed" ||
+        rawStatus === "cancelled" ||
+        rawStatus === "failed_recoverable"
+          ? rawStatus
+          : "failed_recoverable";
+      const rawMode = stringField(source, "mode") ?? "manual";
+      const safeMode = [
+        "autopilot",
+        "chapter-gate",
+        "director",
+        "co-create",
+        "manual",
+      ].includes(rawMode)
+        ? rawMode
+        : "manual";
+      const targetOutlineId =
+        nodeMap.get(stringField(source, "target_outline_node_id") ?? "") ?? null;
+      const policyJson =
+        typeof source.policy_json === "string" ? source.policy_json : "{}";
+      const budgetUsedJson =
+        typeof source.budget_used_json === "string"
+          ? source.budget_used_json
+          : '{"inputTokens":0,"outputTokens":0,"calls":0,"costUsd":0,"wallTimeMs":0}';
+      this.database.raw
+        .prepare(
+          `INSERT INTO runs(
+            id, project_id, recipe, mode, status, policy_json, current_step_id,
+            started_at, finished_at, created_at, updated_at, recipe_version,
+            target_outline_node_id, budget_used_json,
+            revision_cycle, pause_requested, cancel_requested, lease_owner,
+            lease_expires_at, version
+          ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, NULL, 0)`,
+        )
+        .run(
+          newRunId,
+          projectId,
+          stringField(source, "recipe") ?? "chapter-production",
+          safeMode,
+          safeStatus,
+          policyJson,
+          stringField(source, "started_at"),
+          stringField(source, "finished_at"),
+          stringField(source, "created_at") ?? now,
+          stringField(source, "updated_at") ?? now,
+          Math.max(1, Math.trunc(numberField(source, "recipe_version") || 1)),
+          targetOutlineId,
+          budgetUsedJson,
+          Math.max(0, Math.trunc(numberField(source, "revision_cycle"))),
+        );
+    }
+
+    for (const source of bundle.runSteps) {
+      const oldRunId = stringField(source, "run_id");
+      const oldStepId = stringField(source, "id");
+      if (!oldRunId || !oldStepId || stepMap.has(oldStepId)) continue;
+      const newRunId = runMap.get(oldRunId);
+      if (!newRunId) continue;
+      const newStepId = randomUuid();
+      stepMap.set(oldStepId, newStepId);
+      const rawStatus = stringField(source, "status") ?? "cancelled";
+      const safeStatus = [
+        "pending",
+        "succeeded",
+        "failed",
+        "skipped",
+        "cancelled",
+      ].includes(rawStatus)
+        ? rawStatus
+        : "failed";
+      this.database.raw
+        .prepare(
+          `INSERT INTO run_steps(
+            id, run_id, ordinal, kind, status, idempotency_key, input_hash,
+            output_artifact_json, error_json, attempt, started_at, finished_at,
+            created_at, cycle, max_attempts, output_hash, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          newStepId,
+          newRunId,
+          Math.max(0, Math.trunc(numberField(source, "ordinal"))),
+          stringField(source, "kind") ?? "draft.generate",
+          safeStatus,
+          stringField(source, "idempotency_key") ?? `restored:${newStepId}`,
+          stringField(source, "input_hash"),
+          typeof source.output_artifact_json === "string"
+            ? source.output_artifact_json
+            : null,
+          typeof source.error_json === "string" ? source.error_json : null,
+          Math.max(0, Math.trunc(numberField(source, "attempt"))),
+          stringField(source, "started_at"),
+          stringField(source, "finished_at"),
+          stringField(source, "created_at") ?? now,
+          Math.max(0, Math.trunc(numberField(source, "cycle"))),
+          Math.max(1, Math.trunc(numberField(source, "max_attempts") || 1)),
+          stringField(source, "output_hash"),
+          stringField(source, "updated_at") ?? now,
+        );
+    }
+
+    for (const source of bundle.runStreams) {
+      const oldRunId = stringField(source, "run_id");
+      const oldStepId = stringField(source, "step_id");
+      if (!oldRunId || !oldStepId) continue;
+      const newRunId = runMap.get(oldRunId);
+      const newStepId = stepMap.get(oldStepId);
+      if (!newRunId || !newStepId) continue;
+      const rawStatus = stringField(source, "status") ?? "interrupted";
+      const safeStatus = rawStatus === "completed" ? "completed" : "interrupted";
+      this.database.raw
+        .prepare(
+          `INSERT OR REPLACE INTO run_stream_attempts(
+            run_id, step_id, attempt, content, status, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          newRunId,
+          newStepId,
+          Math.max(1, Math.trunc(numberField(source, "attempt") || 1)),
+          stringField(source, "content") ?? "",
+          safeStatus,
+          stringField(source, "updated_at") ?? now,
+        );
+    }
+
+    for (const source of bundle.editProposals) {
+      const documentId = documentMap.get(stringField(source, "document_id") ?? "");
+      const baseVersionId = versionMap.get(
+        stringField(source, "base_version_id") ?? "",
+      );
+      if (!documentId || !baseVersionId) continue;
+      const oldRunId = stringField(source, "run_id") ?? randomUuid();
+      const newRunId = ensureHistoricalRun(oldRunId);
+      const acceptedVersionId =
+        versionMap.get(stringField(source, "accepted_version_id") ?? "") ?? null;
+      const rawStatus = stringField(source, "status") ?? "proposed";
+      const safeStatus = [
+        "proposed",
+        "accepted",
+        "rejected",
+        "superseded",
+      ].includes(rawStatus)
+        ? rawStatus
+        : "proposed";
+      const start = Math.max(0, Math.trunc(numberField(source, "selection_start")));
+      const end = Math.max(
+        start + 1,
+        Math.trunc(numberField(source, "selection_end")),
+      );
+      this.database.raw
+        .prepare(
+          `INSERT INTO edit_proposals(
+            id, project_id, document_id, base_version_id, run_id, instruction,
+            selection_start, selection_end, original_text, replacement_text,
+            proposed_content, diff_json, status, accepted_version_id,
+            created_at, decided_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          randomUuid(),
+          projectId,
+          documentId,
+          baseVersionId,
+          newRunId,
+          stringField(source, "instruction") ?? "",
+          start,
+          end,
+          stringField(source, "original_text") ?? "",
+          stringField(source, "replacement_text") ?? "",
+          stringField(source, "proposed_content") ?? "",
+          typeof source.diff_json === "string" ? source.diff_json : "[]",
+          safeStatus,
+          acceptedVersionId,
+          stringField(source, "created_at") ?? now,
+          stringField(source, "decided_at"),
+        );
+    }
+
+    for (const source of bundle.revisionProposals) {
+      const oldRunId = stringField(source, "run_id") ?? randomUuid();
+      const oldStepId = stringField(source, "step_id") ?? randomUuid();
+      const newRunId = ensureHistoricalRun(oldRunId);
+      const newStepId = ensureHistoricalStep(oldRunId, oldStepId);
+      const baseDocumentVersionId =
+        versionMap.get(stringField(source, "base_document_version_id") ?? "") ??
+        null;
+      const rawStatus = stringField(source, "status") ?? "proposed";
+      const safeStatus = [
+        "proposed",
+        "accepted",
+        "rejected",
+        "superseded",
+      ].includes(rawStatus)
+        ? rawStatus
+        : "proposed";
+      const rawAddressed: unknown =
+        typeof source.addressed_issue_ids_json === "string"
+          ? JSON.parse(source.addressed_issue_ids_json)
+          : [];
+      const remappedIssueIds = Array.isArray(rawAddressed)
+        ? rawAddressed
+            .filter((entry): entry is string => typeof entry === "string")
+            .map((oldId) => issueMap.get(oldId) ?? oldId)
+        : [];
+      this.database.raw
+        .prepare(
+          `INSERT INTO revision_proposals(
+            id, project_id, run_id, step_id, base_document_version_id,
+            revised_content, diff_json, addressed_issue_ids_json, status,
+            created_at, decided_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          randomUuid(),
+          projectId,
+          newRunId,
+          newStepId,
+          baseDocumentVersionId,
+          stringField(source, "revised_content") ?? "",
+          typeof source.diff_json === "string" ? source.diff_json : "[]",
+          JSON.stringify(remappedIssueIds),
+          safeStatus,
+          stringField(source, "created_at") ?? now,
+          stringField(source, "decided_at"),
+        );
+    }
+
+    for (const source of bundle.canonChangeSets) {
+      const oldRunId = stringField(source, "run_id") ?? randomUuid();
+      const oldStepId = stringField(source, "step_id") ?? randomUuid();
+      const newRunId = ensureHistoricalRun(oldRunId);
+      const newStepId = ensureHistoricalStep(oldRunId, oldStepId);
+      const rawStatus = stringField(source, "status") ?? "candidate";
+      const safeStatus = [
+        "candidate",
+        "partially_applied",
+        "applied",
+        "rejected",
+      ].includes(rawStatus)
+        ? rawStatus
+        : "candidate";
+      this.database.raw
+        .prepare(
+          `INSERT INTO canon_change_sets(
+            id, project_id, run_id, step_id, changes_json, status,
+            created_at, decided_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          randomUuid(),
+          projectId,
+          newRunId,
+          newStepId,
+          typeof source.changes_json === "string" ? source.changes_json : "[]",
+          safeStatus,
+          stringField(source, "created_at") ?? now,
+          stringField(source, "decided_at"),
+        );
+    }
+
     const counts: BundleCounts = BundleCountsSchema.parse({
       outline: nodeMap.size,
       entities: entityMap.size,

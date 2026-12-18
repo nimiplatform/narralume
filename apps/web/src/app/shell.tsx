@@ -12,6 +12,7 @@ import {
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import {
   BrowserRouter,
+  HashRouter,
   Link,
   Navigate,
   Route,
@@ -23,6 +24,11 @@ import { IconButton } from "../components/icon-button";
 import { Seal } from "../components/seal";
 import { getLocale, translate, useI18n, type MessageKey } from "../i18n";
 import { getHealth } from "../lib/api";
+import { isNimiRuntimeBuild } from "../nimi/env";
+import {
+  NimiGuestImportDialog,
+  NimiLibraryBanner,
+} from "../nimi/library-bar";
 import { CommandPalette } from "./command-palette";
 import {
   subscribeAssistantContext,
@@ -121,6 +127,13 @@ function useRailCollapsed(): [boolean, () => void] {
 }
 
 export function AppShell() {
+  if (isNimiRuntimeBuild()) {
+    return (
+      <HashRouter>
+        <ShellFrame />
+      </HashRouter>
+    );
+  }
   return (
     <BrowserRouter>
       <ShellFrame />
@@ -378,6 +391,7 @@ function ShellFrame() {
         />
       </div>
       <main className="shell__main">
+        <NimiLibraryBanner />
         <Suspense fallback={<div className="shell__loading" role="status">{t("shell.loading.workspace")}</div>}>
           <Routes>
             <Route path="/" element={<Navigate to="/shelf" replace />} />
@@ -417,6 +431,7 @@ function ShellFrame() {
           onClose={() => setProjectAssistantOpen(false)}
         />
       ) : null}
+      <NimiGuestImportDialog />
     </div>
   );
 }

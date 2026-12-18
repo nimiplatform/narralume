@@ -1,0 +1,68 @@
+schema_version: 2
+app_id: narralume.studio
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: NarraLume
+    summary: Local-first, recoverable long-form fiction studio with versioned manuscripts, grounded editorial review, and DOCX/EPUB delivery.
+  zh:
+    display_name: 叙灯 · NarraLume
+    summary: 本地优先、可恢复的 AI 长篇小说创作工作台，支持正文版本控制、逐字证据审校与 DOCX/EPUB 成稿交付。
+surface_tone: auto
+access_mode: guest-preview
+public_slug: narralume
+routing_mode: spa
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: writing
+    capability_contract: text.generate
+    label: Writing & Revision
+    description: Primary long-form prose drafting, co-creation, selection editing, and story settlement model.
+    required: true
+  - slot_id: planning
+    capability_contract: text.generate
+    label: Planning & Outline
+    description: Outline structure, scene planning, and story compass model (inherits Writing when unset).
+    required: false
+  - slot_id: review
+    capability_contract: text.generate
+    label: Editorial Review
+    description: Grounded manuscript review and consistency check model (inherits Writing when unset).
+    required: false
+  - slot_id: embedding
+    capability_contract: text.embed
+    label: Semantic Recall
+    description: Optional embedding model for semantic chapter and canon recall; uses full-text and entity recall when unset.
+    required: false
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: apps/web/dist
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: apps/web/dist
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: apps/web/dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4318
+  web:
+    command: pnpm run dev:web
+    local_port: 4318
+metadata:
+  icon: assets/icon.png
+  homepage_url: https://github.com/abligail/narralume
+  support_url: https://github.com/abligail/narralume/issues

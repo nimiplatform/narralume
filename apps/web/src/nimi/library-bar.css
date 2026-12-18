@@ -1,0 +1,237 @@
+.nimi-library-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding: 0.55rem 1.25rem;
+  border-bottom: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--paper-raised) 90%, var(--vera) 10%);
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.nimi-library-bar__status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+
+.nimi-library-bar__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--vera);
+}
+
+.nimi-library-bar__primary {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.nimi-library-bar__detail {
+  color: var(--ink-faint);
+}
+
+.nimi-library-bar__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.nimi-library-bar__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.7rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.nimi-library-bar__btn:hover:not(:disabled) {
+  border-color: var(--vera-hairline);
+  color: var(--vera);
+}
+
+.nimi-library-bar__btn--primary {
+  border-color: var(--vera-hairline);
+  background: var(--vera-soft);
+  color: var(--vera);
+  font-weight: 600;
+}
+
+.nimi-library-bar__btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.nimi-recovery-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 1.25rem;
+  border-bottom: 1px solid var(--hairline-soft);
+  background: var(--paper-sunk);
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+}
+
+.nimi-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  background: rgba(16, 13, 9, 0.52);
+  backdrop-filter: blur(2px);
+}
+
+.nimi-modal {
+  width: min(30rem, 100%);
+  padding: 1.4rem 1.5rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  background: var(--paper-raised);
+  color: var(--ink);
+  box-shadow: var(--shadow-lift);
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.nimi-modal__eyebrow {
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 0.64rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.nimi-modal__title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.1rem;
+  line-height: 1.4;
+}
+
+.nimi-modal__body {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.84rem;
+  line-height: 1.65;
+}
+
+.nimi-modal__list {
+  margin: 0;
+  padding: 0.65rem 0.9rem 0.65rem 1.7rem;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-card);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.82rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.nimi-modal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding-top: 0.25rem;
+}
+
+.nimi-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.9rem;
+}
+
+.nimi-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.95rem 1rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-lift-soft);
+}
+
+.nimi-slot-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.nimi-slot-card__title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 0.96rem;
+  color: var(--ink);
+}
+
+.nimi-slot-card__badge {
+  font-size: 0.66rem;
+  color: var(--ink-faint);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.nimi-slot-card__note {
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 0.78rem;
+  line-height: 1.6;
+}
+
+.nimi-slot-card__pill {
+  padding-top: 0.15rem;
+}
+
+/* Calm, non-alarmist info callout when Nimi Center handles connection/slot setup. */
+.error-note--nimi-prompt {
+  border-color: var(--hairline);
+  border-left: 3px solid var(--branch);
+  background: var(--paper-raised);
+  color: var(--ink-soft);
+}
+
+.error-note--nimi-prompt .error-note__title {
+  color: var(--ink);
+}
+
+.error-note--nimi-prompt .error-note__action {
+  margin-top: 0.5rem;
+}
+
+.studio__band-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.assistant-model--nimi {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}

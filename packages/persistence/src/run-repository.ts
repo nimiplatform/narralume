@@ -814,6 +814,169 @@ export class SqliteRunRepository {
     });
   }
 
+  /**
+   * Browser Worker restart recovery: unlike a multi-worker server that may
+   * re-lease expired jobs, a browser Worker restart means EVERY prior in-flight
+   * run/step/autopilot session from the closed tab is orphaned and may already
+   * have dispatched an external billed model request.
+   *
+   * Mark every orphaned running/leased run as `failed_recoverable` (with
+   * `run_jobs.status = 'waiting'`, NEVER `'queued'`) and pause any active
+   * queued runs and autopilot sessions so startup `coordinator.wake()` never
+   * silently re-enqueues or re-bills external model calls.
+   */
+  interruptOrphanedRuns(now: string): {
+    interruptedRuns: number;
+    interruptedSteps: number;
+    pausedQueuedRuns: number;
+    pausedAutopilotSessions: number;
+  } {
+    return this.database.transaction(() => {
+      const orphanedActive = this.database.raw
+        .prepare(
+          `SELECT DISTINCT r.id AS run_id, COALESCE(j.lease_owner, r.lease_owner) AS lease_owner
+           FROM runs r
+           LEFT JOIN run_jobs j ON j.run_id = r.id
+           WHERE j.status = 'leased'
+              OR r.status = 'running'
+              OR EXISTS (
+                SELECT 1 FROM run_steps s
+                WHERE s.run_id = r.id AND s.status = 'running'
+              )`,
+        )
+        .all() as unknown as Array<{
+        run_id: string;
+        lease_owner: string | null;
+      }>;
+
+      let interruptedSteps = 0;
+      for (const row of orphanedActive) {
+        const runningSteps = this.database.raw
+          .prepare(
+            `SELECT id, attempt FROM run_steps
+             WHERE run_id = ? AND status = 'running' ORDER BY ordinal`,
+          )
+          .all(row.run_id) as unknown as Array<{
+          id: string;
+          attempt: number;
+        }>;
+        for (const step of runningSteps) {
+          const error: RunStepError = {
+            code: "run.browser_interrupted",
+            message:
+              "The browser session reloaded or closed while this step was running. Inspect any partial stream and explicitly adopt, regenerate, or cancel.",
+            retryable: false,
+            details: {
+              priorLeaseOwner: row.lease_owner,
+              interruptedAt: now,
+              category: "cancelled",
+            },
+          };
+          this.database.raw
+            .prepare(
+              `UPDATE run_steps SET status = 'failed', error_json = ?,
+                 finished_at = ?, updated_at = ?
+               WHERE run_id = ? AND id = ? AND status = 'running'`,
+            )
+            .run(JSON.stringify(error), now, now, row.run_id, step.id);
+          this.appendEvent(
+            row.run_id,
+            step.id,
+            "step.interrupted_on_reload",
+            { ...error, attempt: step.attempt },
+            now,
+          );
+          interruptedSteps += 1;
+        }
+
+        // CRITICAL: status = 'waiting' (NEVER 'queued'), so startup wake() will
+        // not silently re-dispatch an external billed model request.
+        this.database.raw
+          .prepare(
+            `UPDATE run_jobs SET status = 'waiting', lease_owner = NULL,
+               lease_expires_at = NULL, updated_at = ?
+             WHERE run_id = ?`,
+          )
+          .run(now, row.run_id);
+        this.database.raw
+          .prepare(
+            `UPDATE runs SET lease_owner = NULL, lease_expires_at = NULL,
+               current_step_id = NULL, status = 'failed_recoverable',
+               updated_at = ?, version = version + 1
+             WHERE id = ? AND status NOT IN ('completed', 'failed', 'cancelled')`,
+          )
+          .run(now, row.run_id);
+        this.appendEvent(
+          row.run_id,
+          null,
+          "run.interrupted_on_reload",
+          {
+            priorLeaseOwner: row.lease_owner,
+            interruptedStepIds: runningSteps.map((step) => step.id),
+          },
+          now,
+        );
+      }
+
+      // Any still-queued (pending) jobs from before reload are moved to paused/waiting
+      // so reopening the page does not silently start unprompted AI calls.
+      const orphanedQueued = this.database.raw
+        .prepare(
+          `SELECT r.id AS run_id FROM runs r
+           JOIN run_jobs j ON j.run_id = r.id
+           WHERE j.status = 'queued' AND r.status = 'pending'`,
+        )
+        .all() as unknown as Array<{ run_id: string }>;
+      for (const row of orphanedQueued) {
+        this.database.raw
+          .prepare(
+            `UPDATE run_jobs SET status = 'waiting', lease_owner = NULL,
+               lease_expires_at = NULL, updated_at = ?
+             WHERE run_id = ?`,
+          )
+          .run(now, row.run_id);
+        this.database.raw
+          .prepare(
+            `UPDATE runs SET status = 'paused', lease_owner = NULL,
+               lease_expires_at = NULL, updated_at = ?, version = version + 1
+             WHERE id = ?`,
+          )
+          .run(now, row.run_id);
+        this.appendEvent(
+          row.run_id,
+          null,
+          "run.paused_on_reload",
+          { reason: "browser_reload" },
+          now,
+        );
+      }
+
+      const autopilotError = JSON.stringify({
+        code: "autopilot.browser_interrupted",
+        message:
+          "Autopilot paused after the browser session closed or reloaded. Resume explicitly to continue.",
+        retryable: false,
+      });
+      const pausedAutopilotSessions = Number(
+        this.database.raw
+          .prepare(
+            `UPDATE autopilot_sessions
+             SET status = 'paused', pause_requested = 0, last_error_json = ?,
+                 updated_at = ?, version = version + 1
+             WHERE status IN ('pending', 'planning', 'running')`,
+          )
+          .run(autopilotError, now).changes,
+      );
+
+      return {
+        interruptedRuns: orphanedActive.length,
+        interruptedSteps,
+        pausedQueuedRuns: orphanedQueued.length,
+        pausedAutopilotSessions,
+      };
+    });
+  }
+
   private setControlFlag(
     runId: string,
     column: "pause_requested" | "cancel_requested",
