@@ -72,7 +72,6 @@ import {
 import { projectWorkspacePath, useProjectId } from "../lib/project-route";
 import { useServerEvents } from "../lib/sse";
 import { rememberTask, rememberedTasks } from "../lib/task-ledger";
-import { isNimiRuntimeBuild } from "../nimi/env";
 import { CoCreateWorkspace } from "./studio/cocreate";
 import { WritingTaskPanel } from "./studio/task-panel";
 
@@ -111,7 +110,6 @@ function studioToolFromFocus(value: string | null): StudioTool {
 }
 
 export function StudioWorkspace() {
-  const nimiMode = isNimiRuntimeBuild();
   const { t } = useI18n();
   const projectId = useProjectId();
   const queryClient = useQueryClient();
@@ -332,7 +330,6 @@ export function StudioWorkspace() {
       title={t("studio.header.title")}
       meta={
         <div className="studio__band-meta">
-          {nimiMode ? <nimi-model-pill slot-id="writing" /> : null}
           <div className="studio__mode-switch" role="group" aria-label={t("studio.header.modeSwitchAria")}>
             <button type="button" aria-pressed={mode === "manual"} onClick={() => void selectMode("manual")}>{t("studio.header.manual")}</button>
             <button type="button" aria-pressed={mode === "cocreate"} onClick={() => void selectMode("cocreate")}>{t("studio.header.cocreate")}</button>
