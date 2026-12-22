@@ -519,8 +519,8 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
       scope: null as NimiAppScope | null,
       snapshot: {
         identity: { status: "signed-out", user: null },
-        webView: null as { viewKey: string; scope: NimiAppScope | null } | null,
-        pendingRevocation: false,
+        view: null as { viewKey: string; scope: NimiAppScope | null } | null,
+        revoked: false,
       },
       getSlotState: () => null,
       openCenter: openCenterSpy,
@@ -565,8 +565,8 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
     mockShell.scope = scope1;
     mockShell.snapshot = {
       identity: { status: "signed-in", user: { displayName: "Alice" } as never },
-      webView: { viewKey: "account-alice", scope: scope1 },
-      pendingRevocation: false,
+      view: { viewKey: "account-alice", scope: scope1 },
+      revoked: false,
     };
     mockShell.dispatch("nimi:scope-change", { scope: scope1 });
 
@@ -597,8 +597,8 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
     mockShell.scope = null;
     mockShell.snapshot = {
       identity: { status: "signed-in", user: { displayName: "Alice" } as never },
-      webView: { viewKey: "account-alice", scope: null },
-      pendingRevocation: false,
+      view: { viewKey: "account-alice", scope: null },
+      revoked: false,
     };
     mockShell.dispatch("nimi:disconnected", { manual: false, retained: true });
     mockShell.dispatch("nimi:scope-change", {
@@ -617,8 +617,8 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
     mockShell.scope = null;
     mockShell.snapshot = {
       identity: { status: "signed-out", user: null },
-      webView: null,
-      pendingRevocation: true,
+      view: null,
+      revoked: true,
     };
     mockShell.dispatch("nimi:revoked", {});
     await (controller as unknown as { transitionQueue: Promise<void> }).transitionQueue;
@@ -684,17 +684,40 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
       scope,
     }));
 
-    // Controller starts in guest mode; user clicks "Sync to Nimi PC"
+    // A grant alone cannot identify the admitted library when the shell is missing.
     const controller = new NimiSessionController();
     expect(controller.getSnapshot().mode).toBe("guest");
-    const synced = await controller.requestSyncToNimiPc("Sync to Nimi PC");
+    expect(await controller.requestSyncToNimiPc()).toBe(false);
+    expect(controller.getSnapshot().mode).toBe("guest");
+    expect(configuredPools).toEqual([]);
+    const shellEl = document.createElement("nimi-shell");
+    const snapshot = {
+      identity: { status: "signed-in", viewKey: "identity-1", user: null },
+      runtime: { status: "connected", scope },
+      view: null as { viewKey: string; scope: NimiAppScope } | null,
+      revoked: false,
+    };
+    Object.assign(shellEl, { ready: true, scope, snapshot, getSlotState: () => null });
+    document.body.appendChild(shellEl);
+    try {
+      expect(await controller.requestSyncToNimiPc()).toBe(false);
+      expect(controller.getSnapshot().mode).toBe("guest");
+      snapshot.view = { viewKey: "web-late", scope };
+      const synced = await controller.requestSyncToNimiPc("Sync to Nimi PC");
+      expect(synced).toBe(true);
+      expect(controller.getSnapshot().mode).toBe("nimi-account");
+      expect(controller.getSnapshot().accountLabel).toBe("Nimi PC");
+      expect(controller.getSnapshot().syncState).toBe("confirmed");
+      expect(configuredPools).toContain(await accountPoolNameForViewKey("web-late"));
 
-    expect(synced).toBe(true);
-    expect(controller.getSnapshot().mode).toBe("nimi-account");
-    expect(controller.getSnapshot().accountLabel).toBe("Nimi PC");
-    expect(controller.getSnapshot().syncState).toBe("confirmed");
-    const expectedPool = await accountPoolNameForViewKey("account-late");
-    expect(configuredPools).toContain(expectedPool);
+      snapshot.view = null;
+      snapshot.revoked = true;
+      shellEl.dispatchEvent(new CustomEvent("nimi:state-change", { detail: { snapshot } }));
+      expect(await controller.requestSyncToNimiPc()).toBe(false);
+      expect(controller.getSnapshot().mode).toBe("guest");
+    } finally {
+      shellEl.remove();
+    }
 
     // Also verify late-mounted <nimi-shell> resolving after startup race with an active scope hydrates immediately
     const lateController = new NimiSessionController();
@@ -702,8 +725,8 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
       scope,
       snapshot: {
         identity: { status: "signed-in", user: { displayName: "LateShellUser" } as never },
-        webView: { viewKey: "account-late", scope },
-        pendingRevocation: false,
+        view: { viewKey: "account-late", scope },
+        revoked: false,
       },
       getSlotState: () => null,
       addEventListener: vi.fn(),
@@ -827,8 +850,8 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
             status: "signed-in",
             user: { displayName: "Halliday" },
           },
-          webView: { viewKey: "account-halliday", scope },
-          pendingRevocation: false,
+          view: { viewKey: "account-halliday", scope },
+          revoked: false,
         },
         getSlotState: () => null,
       });
@@ -876,7 +899,7 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
     }
   });
 
-  it("preserves unsynced edits across 0.27 transient reconnect (new connection viewKey), clears revocation on explicit signed-out, and wipes previous pool on cross-account switch", async () => {
+  it("preserves unsynced edits across transient reconnect (new connection viewKey), clears revocation on explicit signed-out, and wipes previous pool on cross-account switch", async () => {
     (globalThis as { __NIMI_APP_SHELL_BOOTSTRAP__?: unknown }).__NIMI_APP_SHELL_BOOTSTRAP__ =
       { appId: "narralume.studio", carrier: "web" };
 
@@ -938,10 +961,10 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
           user: { displayName: "Alice", accountId: "acct-alice" },
         },
         runtime: { status: "connected", scope: scopeAlice1 },
-        webView: { viewKey: "web-1-1", scope: scopeAlice1 },
+        view: { viewKey: "web-1-1", scope: scopeAlice1 },
         busy: "none",
         issue: null,
-        pendingRevocation: false,
+        revoked: false,
       } as Record<string, unknown>,
       getSlotState: () => null,
       addEventListener: (type: string, fn: (event: CustomEvent) => void) => {
@@ -977,7 +1000,7 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
     mockShell.snapshot = {
       ...mockShell.snapshot,
       runtime: { status: "recovering" },
-      webView: { viewKey: "web-1-1", scope: null },
+      view: { viewKey: "web-1-1", scope: null },
     };
     mockShell.dispatch("nimi:scope-change", {
       scope: null,
@@ -1002,7 +1025,7 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
     mockShell.snapshot = {
       ...mockShell.snapshot,
       runtime: { status: "connected", scope: scopeAlice2 },
-      webView: { viewKey: "web-1-1", scope: scopeAlice2 },
+      view: { viewKey: "web-1-1", scope: scopeAlice2 },
     };
     mockShell.dispatch("nimi:scope-change", {
       scope: scopeAlice2,
@@ -1033,10 +1056,10 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
         user: { displayName: "Bob", accountId: "acct-bob" },
       },
       runtime: { status: "connected", scope: scopeBob },
-      webView: { viewKey: "web-2-3", scope: scopeBob },
+      view: { viewKey: "web-2-3", scope: scopeBob },
       busy: "none",
       issue: null,
-      pendingRevocation: false,
+      revoked: false,
     };
     mockShell.dispatch("nimi:scope-change", {
       scope: scopeBob,
@@ -1057,10 +1080,10 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
     mockShell.snapshot = {
       identity: { status: "signed-out" },
       runtime: { status: "disconnected", reason: "signed-out" },
-      webView: null,
+      view: null,
       busy: "none",
       issue: null,
-      pendingRevocation: false,
+      revoked: false,
     };
     mockShell.dispatch("nimi:scope-change", {
       scope: null,
@@ -1129,10 +1152,10 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
           user: { displayName: "Author", accountId: "acct-conflict" },
         },
         runtime: { status: "connected", scope },
-        webView: { viewKey: "web-1-1", scope },
+        view: { viewKey: "web-1-1", scope },
         busy: "none",
         issue: null,
-        pendingRevocation: false,
+        revoked: false,
       },
       getSlotState: () => null,
       addEventListener: (type: string, fn: (event: CustomEvent) => void) => {

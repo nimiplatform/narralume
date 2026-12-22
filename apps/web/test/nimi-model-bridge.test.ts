@@ -551,7 +551,7 @@ describe("Worker <-> Main Nimi model bridge", () => {
     dbSet.close();
   });
 
-  it("classifies app-shell 0.27 slot postures and isNimiSlotReady accurately (not-configured, ready, retained ready=false, local-unavailable)", () => {
+  it("classifies app-shell 0.28 slot postures and isNimiSlotReady accurately (not-configured, ready, retained ready=false, local-unavailable)", () => {
     expect(classifyNimiSlotPosture(null)).toBe("unset");
     expect(
       classifyNimiSlotPosture({ source: "unset", posture: "not-configured", ready: false }),
@@ -592,8 +592,10 @@ describe("Worker <-> Main Nimi model bridge", () => {
       }),
     ).toBe("blocked");
 
+    const scope = { viewKey: "connection-1", signal: new AbortController().signal };
     const fakeShell = {
-      scope: { signal: new AbortController().signal },
+      scope,
+      snapshot: { view: { viewKey: "web-1-1", scope }, revoked: false },
       getSlotState: (slotId: string) => {
         if (slotId === "writing") {
           return {

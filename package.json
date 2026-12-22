@@ -62,12 +62,12 @@
     "verify:release": "pnpm run verify:ci && pnpm run test:e2e && pnpm run test:release:recovery && pnpm run test:real:matrix"
   },
   "dependencies": {
-    "@nimiplatform/app-shell": "^0.27.0",
-    "@nimiplatform/sdk": "^0.27.0"
+    "@nimiplatform/app-shell": "^0.28.0",
+    "@nimiplatform/sdk": "^0.27.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@nimiplatform/app-tools": "^0.18.0",
+    "@nimiplatform/app-tools": "^0.18.1",
     "@nimiplatform/nimi-coding": "^0.7.1",
     "@playwright/test": "^1.62.1",
     "@types/node": "^24.13.3",

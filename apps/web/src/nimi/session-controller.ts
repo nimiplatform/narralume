@@ -124,8 +124,9 @@ export function extractSlotAvailability(
     };
     return ready;
   };
+  const scope = shell.snapshot.view?.scope;
   return {
-    connected: Boolean(shell.scope && !shell.scope.signal.aborted),
+    connected: Boolean(scope && !scope.signal.aborted),
     writingConfigured: isReady("writing"),
     planningConfigured: isReady("planning"),
     reviewConfigured: isReady("review"),
@@ -325,7 +326,7 @@ export class NimiSessionController {
       }
 
       this.attachShell(shell);
-      const initialScope = shell.scope;
+      const initialScope = shell.snapshot.view?.scope;
       if (initialScope && !initialScope.signal.aborted) {
         await this.enqueueTransition(() =>
           this.activateAuthenticatedScope(initialScope, shell.snapshot),
@@ -346,7 +347,7 @@ export class NimiSessionController {
 
   async handleLateShellAttach(lateShell: NimiShellElement): Promise<void> {
     this.attachShell(lateShell);
-    const lateScope = lateShell.scope;
+    const lateScope = lateShell.snapshot.view?.scope;
     if (lateScope && !lateScope.signal.aborted) {
       await this.enqueueTransition(() =>
         this.activateAuthenticatedScope(lateScope, lateShell.snapshot),
@@ -367,17 +368,13 @@ export class NimiSessionController {
     shell.addEventListener("nimi:slot-change", syncSlots);
     shell.addEventListener("nimi:scope-change", (event) => {
       const nextScope = event.detail.scope;
-      const eventViewKey = event.detail.viewKey ?? null;
       const retained = event.detail.retained;
       const reason = event.detail.reason;
       const snapshot = shell.snapshot;
       void this.enqueueTransition(async () => {
         syncSlots();
         if (nextScope && !nextScope.signal.aborted) {
-          await this.activateAuthenticatedScope(nextScope, snapshot, {
-            viewKey: eventViewKey,
-            retained,
-          });
+          await this.activateAuthenticatedScope(nextScope, snapshot);
         } else {
           const explicitSignOut =
             reason === "signed-out" ||
@@ -390,7 +387,6 @@ export class NimiSessionController {
             reason === "session-changed" ||
             retained === false;
           await this.handleScopeCleared(snapshot, forcePurge, {
-            retained,
             reason,
             explicitSignOut,
           });
@@ -402,38 +398,31 @@ export class NimiSessionController {
       const explicitSignOut =
         snapshot.runtime?.status === "disconnected" &&
         snapshot.runtime.reason === "signed-out";
-      const hasPrivateState =
-        this.activeViewKey !== null ||
-        this.activeAccountPoolName !== null ||
-        this.state.mode === "nimi-account";
-      if (explicitSignOut) {
-        if (hasPrivateState || this.state.lastError !== null) {
-          void this.enqueueTransition(() =>
-            this.handleScopeCleared(snapshot, true, {
-              retained: false,
-              reason: "signed-out",
-              explicitSignOut: true,
-            }),
-          );
-        }
-        return;
-      }
-      if (
-        hasPrivateState &&
-        (snapshot.pendingRevocation || snapshot.identity.status === "signed-out")
-      ) {
+      if (snapshot.revoked || explicitSignOut || snapshot.identity.status === "signed-out") {
         void this.enqueueTransition(() =>
           this.handleScopeCleared(snapshot, true, {
-            retained: false,
-            reason: snapshot.pendingRevocation ? "revoked" : "signed-out",
+            reason: snapshot.revoked ? "revoked" : "signed-out",
+            explicitSignOut,
           }),
         );
+      } else if (snapshot.identity.status === "signed-in") {
+        const identityKey = snapshot.identity.viewKey;
+        const accountId = snapshot.identity.user?.accountId;
+        // Evaluate after any paired scope transition so a switch is handled once.
+        void this.enqueueTransition(async () => {
+          if (
+            (this.activeIdentityViewKey && this.activeIdentityViewKey !== identityKey) ||
+            (this.activeAccountId && accountId && this.activeAccountId !== accountId) ||
+            (this.activeViewKey && snapshot.view && this.activeViewKey !== snapshot.view.viewKey)
+          ) {
+            await this.handleScopeCleared(snapshot, true, { reason: "session-changed" });
+          }
+        });
       }
     });
     shell.addEventListener("nimi:revoked", () => {
       void this.enqueueTransition(() =>
         this.handleScopeCleared(shell.snapshot, true, {
-          retained: false,
           reason: "revoked",
         }),
       );
@@ -442,7 +431,6 @@ export class NimiSessionController {
       if (event.detail.manual && !event.detail.retained) {
         void this.enqueueTransition(() =>
           this.handleScopeCleared(shell.snapshot, true, {
-            retained: false,
             reason: "manual-disconnect",
           }),
         );
@@ -467,13 +455,9 @@ export class NimiSessionController {
   private async activateAuthenticatedScope(
     scope: NimiAppScope,
     snapshot: NimiAppSessionSnapshot,
-    options?: {
-      readonly viewKey?: string | null;
-      readonly retained?: boolean;
-    },
   ): Promise<void> {
-    const viewKey =
-      options?.viewKey ?? snapshot.webView?.viewKey ?? scope.viewKey;
+    if (snapshot.revoked || snapshot.view?.scope !== scope || scope.signal.aborted) return;
+    const viewKey = snapshot.view.viewKey;
     const accountId =
       snapshot.identity.status === "signed-in"
         ? (snapshot.identity.user?.accountId?.trim() || null)
@@ -502,11 +486,7 @@ export class NimiSessionController {
     const isSameSessionReconnect =
       hasActiveAccount &&
       !isDifferentAccount &&
-      (this.activeViewKey === viewKey ||
-        (accountId !== null && this.activeAccountId === accountId) ||
-        (options?.retained === true &&
-          (identityViewKey === null ||
-            this.activeIdentityViewKey === identityViewKey)));
+      this.activeViewKey === viewKey;
 
     // Reconnecting to the SAME authenticated account (e.g. after transient disconnect).
     if (isSameSessionReconnect) {
@@ -625,12 +605,10 @@ export class NimiSessionController {
     snapshot: NimiAppSessionSnapshot,
     forcePurgePrivateState: boolean,
     options?: {
-      readonly retained?: boolean;
       readonly reason?: NimiScopeChangeReason;
       readonly explicitSignOut?: boolean;
     },
   ): Promise<void> {
-    const retained = options?.retained;
     const explicitSignOut =
       options?.explicitSignOut === true ||
       options?.reason === "signed-out" ||
@@ -639,10 +617,8 @@ export class NimiSessionController {
     const signedOutOrRevoked =
       forcePurgePrivateState ||
       explicitSignOut ||
-      snapshot.pendingRevocation ||
-      snapshot.identity.status === "signed-out" ||
-      snapshot.identity.status === "unavailable" ||
-      (retained !== true && snapshot.webView === null);
+      snapshot.revoked ||
+      snapshot.identity.status === "signed-out";
 
     abortKernelModelCalls(
       signedOutOrRevoked
@@ -878,33 +854,18 @@ export class NimiSessionController {
       return false;
     }
     const shell = this.shell ?? getNimiShell();
-    if (shell && !this.shell) {
-      this.attachShell(shell);
+    if (!shell) return false;
+    this.attachShell(shell);
+    await this.transitionQueue;
+    const snapshot = shell.snapshot;
+    if (snapshot.revoked || snapshot.view?.scope !== result.scope || result.scope.signal.aborted) {
+      return false;
     }
-    const targetViewKey =
-      shell?.snapshot.webView?.viewKey ?? result.scope.viewKey;
-    const targetAccountId =
-      shell?.snapshot.identity.status === "signed-in"
-        ? (shell.snapshot.identity.user?.accountId?.trim() || null)
-        : null;
-    const sameActiveSession =
-      this.state.mode === "nimi-account" &&
-      this.activeAccountPoolName !== null &&
-      (this.activeViewKey === targetViewKey ||
-        (targetAccountId !== null && this.activeAccountId === targetAccountId));
-    if (!sameActiveSession) {
-      const snapshot =
-        shell?.snapshot ??
-        ({
-          identity: { status: "signed-in", user: null },
-          webView: { viewKey: result.scope.viewKey, scope: result.scope },
-          pendingRevocation: false,
-        } as unknown as NimiAppSessionSnapshot);
+    if (this.activeScope !== result.scope || this.activeViewKey !== snapshot.view.viewKey) {
       await this.enqueueTransition(() =>
-        this.activateAuthenticatedScope(result.scope, snapshot, {
-          viewKey: targetViewKey,
-        }),
+        this.activateAuthenticatedScope(result.scope, snapshot),
       );
+      if (this.activeScope !== result.scope || result.scope.signal.aborted) return false;
       if (this.state.pendingGuestImport !== null) {
         // Explicit guest-draft import dialog is now presented; do not auto-overwrite remote.
         return this.state.syncState === "confirmed";
@@ -912,8 +873,6 @@ export class NimiSessionController {
       if (this.state.syncState === "confirmed" && !this.state.dirty) {
         return true;
       }
-    } else {
-      this.activeScope = result.scope;
     }
     await this.flushDurableSync("manual-sync");
     return this.state.syncState === "confirmed";
@@ -1017,11 +976,12 @@ export class NimiSessionController {
     this.updateState({ syncState: "syncing", lastError: null });
     try {
       const exported = await exportCheckpointedKernelDb();
-      if (!this.activeScope || this.activeScope.signal.aborted) {
+      if (this.activeScope !== scope) return;
+      if (scope.signal.aborted) {
         this.updateState({ syncState: "dirty-offline" });
         return;
       }
-      const storage = this.activeScope.client.storage as DurableStorageSurface;
+      const storage = scope.client.storage as DurableStorageSurface;
       const commit = await commitDurableSnapshot(storage, {
         dbBytes: exported.bytes,
         summary: exported.summary,
@@ -1030,6 +990,7 @@ export class NimiSessionController {
         previousSnapshotPath: this.lastKnownSnapshotPath,
         clientId: this.clientId,
       });
+      if (this.activeScope !== scope || scope.signal.aborted) return;
       if (commit.status === "conflict") {
         const conflictSnapshots = await listConflictSnapshots(storage).catch(
           () => this.state.conflictSnapshots,
@@ -1054,7 +1015,8 @@ export class NimiSessionController {
         lastError: null,
       });
     } catch (error) {
-      const offline = !this.activeScope || this.activeScope.signal.aborted;
+      if (this.activeScope !== scope) return;
+      const offline = scope.signal.aborted;
       this.updateState({
         syncState: offline ? "dirty-offline" : "error",
         lastError: error instanceof Error ? error.message : String(error),
