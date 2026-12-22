@@ -1239,4 +1239,249 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
       "SQLite format 3\0rev2-remote-peer",
     );
   });
+
+  it("serializes delayed sync receipts against newer local edits without clearing dirty or causing self-conflict, and ignores late receipts after account switch or late-mount revocation", async () => {
+    (globalThis as { __NIMI_APP_SHELL_BOOTSTRAP__?: unknown }).__NIMI_APP_SHELL_BOOTSTRAP__ =
+      { appId: "narralume.studio", carrier: "web" };
+
+    const kernelClient = await import("../src/kernel/kernel-client");
+    const { NimiSessionController } = await import(
+      "../src/nimi/session-controller"
+    );
+
+    let dirtyCallback: ((event: { mutationSeq: number; reason: string }) => void) | null = null;
+    vi.spyOn(kernelClient, "onKernelDbDirty").mockImplementation((cb) => {
+      dirtyCallback = cb;
+      return () => {
+        dirtyCallback = null;
+      };
+    });
+    vi.spyOn(kernelClient, "onKernelStartupRecovery").mockImplementation(() => () => {});
+    vi.spyOn(kernelClient, "setKernelPreBootBarrier").mockImplementation(() => {});
+    vi.spyOn(kernelClient, "configureKernelSession").mockImplementation(() => {});
+    vi.spyOn(kernelClient, "getActiveKernelSessionConfig").mockReturnValue(null);
+    vi.spyOn(kernelClient, "bootKernel").mockResolvedValue(undefined);
+    vi.spyOn(kernelClient, "getKernelLibrarySummary").mockResolvedValue({
+      ...SAMPLE_SUMMARY,
+      projectCount: 0,
+      projectTitles: [],
+    });
+    vi.spyOn(kernelClient, "shutdownAndResetKernel").mockResolvedValue(undefined);
+    vi.spyOn(kernelClient, "abortKernelModelCalls").mockImplementation(() => {});
+    vi.spyOn(kernelClient, "updateWorkerSlotStatus").mockImplementation(() => {});
+
+    let currentDbPayload = "SQLite format 3\0edit-1";
+    vi.spyOn(kernelClient, "exportCheckpointedKernelDb").mockImplementation(async () => ({
+      bytes: new TextEncoder().encode(currentDbPayload),
+      checkpoint: { busy: 0, log: 0, checkpointed: 0 },
+      summary: SAMPLE_SUMMARY,
+    }));
+
+    const aliceStorage = new InMemoryRuntimeStorage();
+    const origWrite = aliceStorage.assets.write;
+    let releaseFirstManifestWrite!: () => void;
+    let firstManifestWriteEntered!: () => void;
+    const firstManifestEnteredPromise = new Promise<void>((resolve) => {
+      firstManifestWriteEntered = resolve;
+    });
+    let manifestWriteCount = 0;
+    let activeManifestWrites = 0;
+    let maxConcurrentManifestWrites = 0;
+
+    vi.spyOn(aliceStorage.assets, "write").mockImplementation(async (input) => {
+      if (input.relativePath === DURABLE_MANIFEST_PATH) {
+        manifestWriteCount += 1;
+        activeManifestWrites += 1;
+        maxConcurrentManifestWrites = Math.max(
+          maxConcurrentManifestWrites,
+          activeManifestWrites,
+        );
+        try {
+          if (manifestWriteCount === 1) {
+            firstManifestWriteEntered();
+            await new Promise<void>((resolve) => {
+              releaseFirstManifestWrite = resolve;
+            });
+          }
+          return await origWrite(input);
+        } finally {
+          activeManifestWrites -= 1;
+        }
+      }
+      return origWrite(input);
+    });
+
+    const scopeAlice = {
+      appId: "narralume.studio",
+      viewKey: "connection-1",
+      signal: new AbortController().signal,
+      client: { storage: aliceStorage },
+    } as unknown as NimiAppScope;
+
+    const shellEl = document.createElement("nimi-shell");
+    const listeners = new Map<string, Set<(event: CustomEvent) => void>>();
+    const mockShell = Object.assign(shellEl, {
+      ready: true,
+      scope: scopeAlice as NimiAppScope | null,
+      snapshot: {
+        identity: {
+          status: "signed-in",
+          viewKey: "identity-alice",
+          signal: new AbortController().signal,
+          user: { displayName: "Alice", accountId: "acct-alice" },
+        },
+        runtime: { status: "connected", scope: scopeAlice },
+        view: { viewKey: "web-alice", scope: scopeAlice },
+        busy: "none",
+        issue: null,
+        revoked: false,
+      } as Record<string, unknown>,
+      getSlotState: () => null,
+      addEventListener: (type: string, fn: (event: CustomEvent) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      dispatch: (type: string, detail: unknown) => {
+        for (const fn of listeners.get(type) ?? []) {
+          fn(new CustomEvent(type, { detail }));
+        }
+      },
+    });
+    document.body.appendChild(shellEl);
+
+    try {
+      const controller = new NimiSessionController();
+      const observedStates: Array<{
+        revision: number;
+        syncState: string;
+        dirty: boolean;
+      }> = [];
+      controller.subscribe((s) => {
+        observedStates.push({
+          revision: s.revision,
+          syncState: s.syncState,
+          dirty: s.dirty,
+        });
+      });
+
+      controller.start();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await (controller as unknown as { transitionQueue: Promise<void> }).transitionQueue;
+      expect(controller.getSnapshot().mode).toBe("nimi-account");
+      expect(dirtyCallback).not.toBeNull();
+
+      // 1. Edit #1 triggers durable sync (in flight and delayed at manifest write)
+      dirtyCallback!({ mutationSeq: 1, reason: "edit-1" });
+      await firstManifestEnteredPromise;
+
+      // 2. While Edit #1 is in flight, Edit #2 mutates local DB + manual sync is requested!
+      currentDbPayload = "SQLite format 3\0edit-2-newer";
+      dirtyCallback!({ mutationSeq: 2, reason: "edit-2" });
+      const manualFlush = controller.flushDurableSync("manual-sync");
+
+      // Release delayed Edit #1 receipt
+      releaseFirstManifestWrite();
+      await manualFlush;
+
+      // Single-flight guarantee: never two manifest commits racing concurrently!
+      expect(maxConcurrentManifestWrites).toBe(1);
+      // Delayed rev-1 receipt MUST NOT report `confirmed` / `dirty: false` while edit-2 was pending!
+      const rev1Confirmed = observedStates.find(
+        (s) => s.revision === 1 && s.syncState === "confirmed",
+      );
+      expect(rev1Confirmed).toBeUndefined();
+      const rev1StillDirty = observedStates.find(
+        (s) => s.revision === 1 && s.syncState === "syncing" && s.dirty === true,
+      );
+      expect(rev1StillDirty).toBeDefined();
+
+      // Final state has committed edit-2 as rev 2 with ZERO conflict!
+      expect(controller.getSnapshot().syncState).toBe("confirmed");
+      expect(controller.getSnapshot().dirty).toBe(false);
+      expect(controller.getSnapshot().revision).toBe(2);
+      const hydratedAlice = await hydrateDurableLibrary(aliceStorage);
+      expect(new TextDecoder().decode(hydratedAlice.dbBytes!)).toBe(
+        "SQLite format 3\0edit-2-newer",
+      );
+
+      // 3. Stale delayed receipt after account switch MUST NOT corrupt Bob's state
+      let releaseStaleAliceWrite!: () => void;
+      let staleWriteStarted!: () => void;
+      const staleStartedPromise = new Promise<void>((resolve) => {
+        staleWriteStarted = resolve;
+      });
+      vi.spyOn(aliceStorage.assets, "write").mockImplementationOnce(async (input) => {
+        staleWriteStarted();
+        await new Promise<void>((resolve) => {
+          releaseStaleAliceWrite = resolve;
+        });
+        return origWrite(input);
+      });
+      currentDbPayload = "SQLite format 3\0edit-3-alice-stale";
+      dirtyCallback!({ mutationSeq: 3, reason: "edit-3" });
+      await staleStartedPromise;
+
+      // Switch to Bob while Alice's edit-3 write is still pending!
+      const bobStorage = new InMemoryRuntimeStorage();
+      const scopeBob = {
+        appId: "narralume.studio",
+        viewKey: "connection-2",
+        signal: new AbortController().signal,
+        client: { storage: bobStorage },
+      } as unknown as NimiAppScope;
+      mockShell.scope = scopeBob;
+      mockShell.snapshot = {
+        identity: {
+          status: "signed-in",
+          viewKey: "identity-bob",
+          signal: new AbortController().signal,
+          user: { displayName: "Bob", accountId: "acct-bob" },
+        },
+        runtime: { status: "connected", scope: scopeBob },
+        view: { viewKey: "web-bob", scope: scopeBob },
+        busy: "none",
+        issue: null,
+        revoked: false,
+      };
+      mockShell.dispatch("nimi:scope-change", {
+        scope: scopeBob,
+        viewKey: "web-bob",
+        retained: false,
+        reason: "connected",
+      });
+      await (controller as unknown as { transitionQueue: Promise<void> }).transitionQueue;
+      expect(controller.getSnapshot().accountLabel).toBe("Bob");
+      expect(controller.getSnapshot().revision).toBe(0);
+
+      // Now Alice's stale write resolves late -> Bob's state must remain untouched!
+      releaseStaleAliceWrite();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(controller.getSnapshot().accountLabel).toBe("Bob");
+      expect(controller.getSnapshot().revision).toBe(0);
+      expect(controller.getSnapshot().syncState).toBe("confirmed");
+      expect(controller.getSnapshot().dirty).toBe(false);
+
+      // 4. Late-mount revocation: attaching a shell already in `snapshot.revoked === true`
+      // never activates an authenticated scope and reports disconnected slots.
+      const revokedController = new NimiSessionController();
+      const revokedShell = {
+        scope: scopeBob,
+        snapshot: {
+          identity: { status: "signed-out" },
+          runtime: { status: "unavailable" },
+          view: { viewKey: "web-bob", scope: scopeBob },
+          busy: "none",
+          issue: { area: "runtime", message: "Revoked", reasonCode: "RUNTIME_CLIENT_NOT_ADMITTED" },
+          revoked: true,
+        },
+        getSlotState: () => null,
+        addEventListener: vi.fn(),
+      } as unknown as NimiShellElement;
+      await revokedController.handleLateShellAttach(revokedShell);
+      expect(revokedController.getSnapshot().mode).toBe("guest");
+      expect(revokedController.getSnapshot().slotStatus.connected).toBe(false);
+    } finally {
+      shellEl.remove();
+    }
+  });
 });
