@@ -47,7 +47,9 @@ function makeLibrarySnapshot(
     dirty: false,
     lastError: null,
     conflict: null,
+    conflictSnapshots: [],
     pendingGuestImport: null,
+    hasDeferredGuestDrafts: false,
     lastRecovery: null,
     slotStatus: EMPTY_SLOT_AVAILABILITY,
     ...patch,
@@ -127,10 +129,9 @@ describe("Nimi guest-preview UI, route guard & locked local transport", () => {
     const err = new NimiConnectionRequiredError(
       {
         ok: false,
-        code: "NIMI_CONNECTION_REQUIRED",
-        reason: "not-signed-in",
+        reasonCode: "NIMI_CONNECTION_REQUIRED",
+        reason: "signed-out",
         prompted: true,
-        snapshot: null,
       },
       { feature: "章节 AI 写作" },
     );
@@ -438,8 +439,23 @@ describe("Nimi guest-preview UI, route guard & locked local transport", () => {
     recoveryView.unmount();
   });
 
-  it("keeps NimiGuestImportDialog intact when pendingGuestImport is present", () => {
+  it("keeps NimiGuestImportDialog intact with local draft download when pendingGuestImport is present", () => {
     setLocale("en");
+    const buildDownloadSpy = vi
+      .spyOn(nimiSessionController, "buildPendingGuestDraftDownload")
+      .mockReturnValue({
+        blob: new Blob(['{"project":{"title":"Guest Chronicle"}}'], {
+          type: "application/json",
+        }),
+        filename: "narralume-guest-draft.narrative.json",
+      });
+    const createUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:guest-draft");
+    const revokeUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined);
+
     vi.spyOn(nimiSessionController, "getSnapshot").mockReturnValue(
       makeLibrarySnapshot({
         mode: "nimi-account",
@@ -459,6 +475,13 @@ describe("Nimi guest-preview UI, route guard & locked local transport", () => {
     expect(
       screen.getByRole("button", { name: "Import into Nimi Library" }),
     ).toBeInTheDocument();
+    const downloadBtn = screen.getByRole("button", {
+      name: "Download Guest Draft",
+    });
+    fireEvent.click(downloadBtn);
+    expect(buildDownloadSpy).toHaveBeenCalledTimes(1);
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+    expect(revokeUrlSpy).toHaveBeenCalledWith("blob:guest-draft");
   });
 
   it("exposes Nimi storage posture, manual Sync to Nimi PC, and conflict resolution actions inside Settings", async () => {

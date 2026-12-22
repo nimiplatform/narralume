@@ -1,4 +1,6 @@
 import {
+  isNimiConnectionRequiredResult,
+  isNimiSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   requireNimiRuntime,
   type NimiRequireRuntimeBlockedResult,
@@ -65,11 +67,13 @@ export function isNimiConnectionRequiredError(
   error: unknown,
 ): error is NimiConnectionRequiredError {
   if (error instanceof NimiConnectionRequiredError) return true;
+  if (isNimiConnectionRequiredResult(error)) return true;
   if (!error || typeof error !== "object") return false;
-  const code = (error as { code?: unknown }).code;
+  const record = error as { code?: unknown; reasonCode?: unknown };
   return (
-    code === NIMI_CONNECTION_REQUIRED_REASON_CODE ||
-    code === "model.connection_required"
+    record.code === NIMI_CONNECTION_REQUIRED_REASON_CODE ||
+    record.reasonCode === NIMI_CONNECTION_REQUIRED_REASON_CODE ||
+    record.code === "model.connection_required"
   );
 }
 
@@ -89,6 +93,11 @@ export function formatConnectionRequiredMessage(
     return isZh
       ? "Nimi PC 授权已撤销或暂停，请重新连接 Nimi PC 后再继续。"
       : "Your Nimi PC authorization was revoked or paused. Reconnect your Nimi PC to continue.";
+  }
+  if (reason === "connecting") {
+    return isZh
+      ? `正在连接你的 Nimi PC，请稍候再继续${feature ? `「${feature}」` : ""}。`
+      : `Connecting to your Nimi PC. Wait for connection to finish before running ${feature ?? "this feature"}.`;
   }
   return isZh
     ? `使用${feature ? `「${feature}」` : "该功能"}需要先登录并连接你的 Nimi PC。`
@@ -111,7 +120,9 @@ export function resolveEffectiveTextSlotId(
   requestedSlot: "writing" | "planning" | "review",
 ): "writing" | "planning" | "review" {
   if (requestedSlot === "writing" || !shell) return requestedSlot;
-  const posture = classifyNimiSlotPosture(shell.getSlotState(requestedSlot));
+  const state = shell.getSlotState(requestedSlot);
+  if (isNimiSlotReady(state)) return requestedSlot;
+  const posture = classifyNimiSlotPosture(state);
   if (posture === "unset") {
     return "writing";
   }

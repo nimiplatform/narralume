@@ -208,7 +208,6 @@ describe("Worker <-> Main Nimi model bridge", () => {
       return {
         ok: true,
         scope,
-        snapshot: {} as never,
       };
     });
 
@@ -266,10 +265,9 @@ describe("Worker <-> Main Nimi model bridge", () => {
   it("maps NIMI_CONNECTION_REQUIRED to clean non-retryable cancellation without retries", async () => {
     setRequireRuntimeOverride(async (): Promise<NimiRequireRuntimeResult> => ({
       ok: false,
-      code: "NIMI_CONNECTION_REQUIRED",
-      reason: "not-signed-in",
+      reasonCode: "NIMI_CONNECTION_REQUIRED",
+      reason: "signed-out",
       prompted: true,
-      snapshot: null,
     }));
 
     const { db, client } = setupLoopback({
@@ -320,7 +318,6 @@ describe("Worker <-> Main Nimi model bridge", () => {
     setRequireRuntimeOverride(async () => ({
       ok: true,
       scope,
-      snapshot: {} as never,
     }));
 
     const deltas: string[] = [];
@@ -377,7 +374,6 @@ describe("Worker <-> Main Nimi model bridge", () => {
     setRequireRuntimeOverride(async () => ({
       ok: true,
       scope,
-      snapshot: {} as never,
     }));
 
     const { db, client } = setupLoopback({
@@ -444,7 +440,6 @@ describe("Worker <-> Main Nimi model bridge", () => {
     setRequireRuntimeOverride(async () => ({
       ok: true,
       scope,
-      snapshot: {} as never,
     }));
 
     const controller = new AbortController();
@@ -522,7 +517,7 @@ describe("Worker <-> Main Nimi model bridge", () => {
     let embedGuardOpts: unknown = null;
     setRequireRuntimeOverride(async (opts) => {
       embedGuardOpts = opts;
-      return { ok: true, scope, snapshot: {} as never };
+      return { ok: true, scope };
     });
 
     const { db: dbSet, client: setClient } = setupLoopback({
@@ -556,33 +551,44 @@ describe("Worker <-> Main Nimi model bridge", () => {
     dbSet.close();
   });
 
-  it("classifies app-shell slot postures accurately (not-configured, local-configured, local-unavailable)", () => {
+  it("classifies app-shell 0.27 slot postures and isNimiSlotReady accurately (not-configured, ready, retained ready=false, local-unavailable)", () => {
     expect(classifyNimiSlotPosture(null)).toBe("unset");
     expect(
-      classifyNimiSlotPosture({ source: "unset", posture: "not-configured" }),
+      classifyNimiSlotPosture({ source: "unset", posture: "not-configured", ready: false }),
     ).toBe("unset");
     expect(
-      classifyNimiSlotPosture({ source: "local", posture: "local-configured" }),
+      classifyNimiSlotPosture({ source: "local", posture: "local-configured", ready: true }),
     ).toBe("ready");
     expect(
-      classifyNimiSlotPosture({ source: "cloud", posture: "cloud-configured" }),
+      classifyNimiSlotPosture({ source: "cloud", posture: "cloud-configured", ready: true }),
     ).toBe("ready");
     expect(
       classifyNimiSlotPosture({
         source: "external",
         posture: "external-configured",
+        ready: true,
       }),
     ).toBe("ready");
+    // 0.27 retained transient disconnect: posture remains configured, but ready is false!
+    expect(
+      classifyNimiSlotPosture({
+        source: "local",
+        posture: "local-configured",
+        ready: false,
+      }),
+    ).toBe("blocked");
     expect(
       classifyNimiSlotPosture({
         source: "local",
         posture: "local-unavailable",
+        ready: false,
       }),
     ).toBe("blocked");
     expect(
       classifyNimiSlotPosture({
         source: "cloud",
         posture: "cloud-unavailable",
+        ready: false,
       }),
     ).toBe("blocked");
 
@@ -591,30 +597,46 @@ describe("Worker <-> Main Nimi model bridge", () => {
       getSlotState: (slotId: string) => {
         if (slotId === "writing") {
           return {
+            slotId: "writing",
+            capabilityContract: "text.generate",
+            label: "Writing",
             modelName: "llama-local",
             source: "local",
             posture: "local-configured",
+            ready: true,
           };
         }
         if (slotId === "planning") {
           return {
+            slotId: "planning",
+            capabilityContract: "text.generate",
+            label: "Planning",
             modelName: "",
             source: "unset",
             posture: "not-configured",
+            ready: false,
           };
         }
         if (slotId === "review") {
           return {
+            slotId: "review",
+            capabilityContract: "text.generate",
+            label: "Review",
             modelName: "broken-local",
             source: "local",
-            posture: "local-unavailable",
+            posture: "local-configured",
+            ready: false,
           };
         }
         if (slotId === "embedding") {
           return {
+            slotId: "embedding",
+            capabilityContract: "text.embed",
+            label: "Embedding",
             modelName: "broken-embed",
             source: "local",
             posture: "local-unavailable",
+            ready: false,
           };
         }
         return null;

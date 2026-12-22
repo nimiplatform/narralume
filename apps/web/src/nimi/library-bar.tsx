@@ -6,6 +6,15 @@ import { useI18n } from "../i18n";
 import { nimiSessionController } from "./session-controller";
 import { useNimiLibrary } from "./use-nimi-library";
 
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 export function NimiLibraryBanner() {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -103,6 +112,31 @@ export function NimiLibraryBanner() {
                 >
                   {isZh ? "采用 Nimi PC 版本" : "Load Nimi PC Version"}
                 </button>
+                {snapshot.conflict?.localConflictSnapshotPath ? (
+                  <button
+                    type="button"
+                    className="nimi-library-bar__btn"
+                    disabled={busy}
+                    onClick={() =>
+                      void runAction(async () => {
+                        const path = snapshot.conflict?.localConflictSnapshotPath;
+                        if (!path) return;
+                        const { bytes, filename } =
+                          await nimiSessionController.downloadConflictSnapshot(
+                            path,
+                          );
+                        triggerBlobDownload(
+                          new Blob([bytes.slice()], {
+                            type: "application/octet-stream",
+                          }),
+                          filename,
+                        );
+                      })
+                    }
+                  >
+                    {isZh ? "下载本机冲突副本" : "Download Local Copy"}
+                  </button>
+                ) : null}
               </>
             ) : (
               <button
@@ -177,6 +211,12 @@ export function NimiGuestImportDialog() {
     }
   };
 
+  const handleDownloadGuestDraft = () => {
+    const download = nimiSessionController.buildPendingGuestDraftDownload();
+    if (!download) return;
+    triggerBlobDownload(download.blob, download.filename);
+  };
+
   return (
     <div
       className="nimi-modal-backdrop"
@@ -205,6 +245,14 @@ export function NimiGuestImportDialog() {
         ) : null}
         {error ? <p className="nimi-modal__body">{error}</p> : null}
         <div className="nimi-modal__actions">
+          <button
+            type="button"
+            className="nimi-library-bar__btn"
+            disabled={busy}
+            onClick={handleDownloadGuestDraft}
+          >
+            {isZh ? "下载本地草稿" : "Download Guest Draft"}
+          </button>
           <button
             type="button"
             className="nimi-library-bar__btn"

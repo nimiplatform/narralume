@@ -16,7 +16,8 @@
   "scripts": {
     "build": "tsc -b --pretty false && node apps/web/node_modules/vite/bin/vite.js build apps/web",
     "build:web": "tsc -b --pretty false && node apps/web/node_modules/vite/bin/vite.js build apps/web --mode web",
-    "build:web-release": "tsc -b --pretty false && node apps/web/node_modules/vite/bin/vite.js build apps/web --mode web-release",
+    "build:web:release": "node scripts/build-web-release.mjs",
+    "build:web-release": "node scripts/build-web-release.mjs",
     "check": "nimi-app check",
     "dev": "nimi-app dev --shell electron",
     "dev:local-server": "concurrently -n server,web -c yellow,cyan \"pnpm --filter @narralume/server run dev\" \"pnpm --filter @narralume/web run dev\"",
@@ -61,12 +62,12 @@
     "verify:release": "pnpm run verify:ci && pnpm run test:e2e && pnpm run test:release:recovery && pnpm run test:real:matrix"
   },
   "dependencies": {
-    "@nimiplatform/app-shell": "^0.26.0",
-    "@nimiplatform/sdk": "^0.26.0"
+    "@nimiplatform/app-shell": "^0.27.0",
+    "@nimiplatform/sdk": "^0.27.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/app-tools": "^0.18.0",
     "@nimiplatform/nimi-coding": "^0.7.1",
     "@playwright/test": "^1.62.1",
     "@types/node": "^24.13.3",

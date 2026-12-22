@@ -1,8 +1,10 @@
 import {
   getNimiShell,
+  isNimiSlotReady,
   waitForNimiShell,
   type NimiAppScope,
   type NimiAppSessionSnapshot,
+  type NimiScopeChangeReason,
   type NimiShellElement,
 } from "@nimiplatform/app-shell";
 
@@ -31,7 +33,11 @@ import {
 import {
   commitDurableSnapshot,
   hydrateDurableLibrary,
+  listConflictSnapshots,
+  preserveRemoteConflictCopy,
+  readAssetBytes,
   type DurableCommitConflict,
+  type DurableConflictSnapshotEntry,
   type DurableStorageSurface,
 } from "./durable-persistence";
 import { guardNimiRuntime, isNimiRuntimeBuild } from "./env";
@@ -72,7 +78,9 @@ export interface NimiLibrarySnapshot {
   readonly dirty: boolean;
   readonly lastError: string | null;
   readonly conflict: DurableCommitConflict | null;
+  readonly conflictSnapshots: readonly DurableConflictSnapshotEntry[];
   readonly pendingGuestImport: PendingGuestImport | null;
+  readonly hasDeferredGuestDrafts: boolean;
   readonly lastRecovery: KernelStartupRecoverySummary | null;
   readonly slotStatus: NimiSlotAvailabilitySnapshot;
 }
@@ -98,18 +106,23 @@ export function extractSlotAvailability(
   const slotModels: Partial<
     Record<
       NimiAiSlotId,
-      { modelName: string; source: string; posture: string }
+      { modelName: string; source: string; posture: string; ready?: boolean }
     >
   > = {};
   const isReady = (slotId: NimiAiSlotId): boolean => {
     const state = shell.getSlotState(slotId);
     if (!state) return false;
+    const ready =
+      typeof state.ready === "boolean"
+        ? isNimiSlotReady(state)
+        : classifyNimiSlotPosture(state) === "ready";
     slotModels[slotId] = {
       modelName: state.modelName,
       source: state.source,
       posture: state.posture,
+      ready,
     };
-    return classifyNimiSlotPosture(state) === "ready";
+    return ready;
   };
   return {
     connected: Boolean(shell.scope && !shell.scope.signal.aborted),
@@ -191,6 +204,9 @@ export class NimiSessionController {
   private activeScope: NimiAppScope | null = null;
   private activeAccountPoolName: string | null = null;
   private activeViewKey: string | null = null;
+  private activeAccountId: string | null = null;
+  private activeIdentityViewKey: string | null = null;
+  private deferredGuestImport: PendingGuestImport | null = null;
   private lastKnownManifestSha256: string | null = null;
   private lastKnownSnapshotPath: string | null = null;
   private lastConfirmedRevision = 0;
@@ -212,7 +228,9 @@ export class NimiSessionController {
     dirty: false,
     lastError: null,
     conflict: null,
+    conflictSnapshots: [],
     pendingGuestImport: null,
+    hasDeferredGuestDrafts: false,
     lastRecovery: null,
     slotStatus: EMPTY_SLOT_AVAILABILITY,
   };
@@ -349,48 +367,89 @@ export class NimiSessionController {
     shell.addEventListener("nimi:slot-change", syncSlots);
     shell.addEventListener("nimi:scope-change", (event) => {
       const nextScope = event.detail.scope;
+      const eventViewKey = event.detail.viewKey ?? null;
       const retained = event.detail.retained;
       const reason = event.detail.reason;
       const snapshot = shell.snapshot;
       void this.enqueueTransition(async () => {
         syncSlots();
         if (nextScope && !nextScope.signal.aborted) {
-          await this.activateAuthenticatedScope(nextScope, snapshot);
+          await this.activateAuthenticatedScope(nextScope, snapshot, {
+            viewKey: eventViewKey,
+            retained,
+          });
         } else {
-          const forcePurge =
+          const explicitSignOut =
             reason === "signed-out" ||
+            (snapshot.runtime?.status === "disconnected" &&
+              snapshot.runtime.reason === "signed-out");
+          const forcePurge =
+            explicitSignOut ||
             reason === "revoked" ||
             reason === "manual-disconnect" ||
+            reason === "session-changed" ||
             retained === false;
-          await this.handleScopeCleared(snapshot, forcePurge, retained);
+          await this.handleScopeCleared(snapshot, forcePurge, {
+            retained,
+            reason,
+            explicitSignOut,
+          });
         }
       });
     });
     shell.addEventListener("nimi:state-change", (event) => {
       const snapshot = event.detail.snapshot;
+      const explicitSignOut =
+        snapshot.runtime?.status === "disconnected" &&
+        snapshot.runtime.reason === "signed-out";
+      const hasPrivateState =
+        this.activeViewKey !== null ||
+        this.activeAccountPoolName !== null ||
+        this.state.mode === "nimi-account";
+      if (explicitSignOut) {
+        if (hasPrivateState || this.state.lastError !== null) {
+          void this.enqueueTransition(() =>
+            this.handleScopeCleared(snapshot, true, {
+              retained: false,
+              reason: "signed-out",
+              explicitSignOut: true,
+            }),
+          );
+        }
+        return;
+      }
       if (
-        snapshot.pendingRevocation ||
-        (snapshot.identity.status === "signed-out" && this.activeViewKey !== null)
+        hasPrivateState &&
+        (snapshot.pendingRevocation || snapshot.identity.status === "signed-out")
       ) {
         void this.enqueueTransition(() =>
-          this.handleScopeCleared(snapshot, true),
+          this.handleScopeCleared(snapshot, true, {
+            retained: false,
+            reason: snapshot.pendingRevocation ? "revoked" : "signed-out",
+          }),
         );
       }
     });
     shell.addEventListener("nimi:revoked", () => {
       void this.enqueueTransition(() =>
-        this.handleScopeCleared(shell.snapshot, true),
+        this.handleScopeCleared(shell.snapshot, true, {
+          retained: false,
+          reason: "revoked",
+        }),
       );
     });
     shell.addEventListener("nimi:disconnected", (event) => {
       if (event.detail.manual && !event.detail.retained) {
         void this.enqueueTransition(() =>
-          this.handleScopeCleared(shell.snapshot, true),
+          this.handleScopeCleared(shell.snapshot, true, {
+            retained: false,
+            reason: "manual-disconnect",
+          }),
         );
       } else if (this.state.mode === "nimi-account") {
         this.activeScope = null;
         this.updateState({
-          syncState: this.state.dirty ? "dirty-offline" : "dirty-offline",
+          syncState: "dirty-offline",
         });
       }
     });
@@ -408,8 +467,21 @@ export class NimiSessionController {
   private async activateAuthenticatedScope(
     scope: NimiAppScope,
     snapshot: NimiAppSessionSnapshot,
+    options?: {
+      readonly viewKey?: string | null;
+      readonly retained?: boolean;
+    },
   ): Promise<void> {
-    const viewKey = scope.viewKey;
+    const viewKey =
+      options?.viewKey ?? snapshot.webView?.viewKey ?? scope.viewKey;
+    const accountId =
+      snapshot.identity.status === "signed-in"
+        ? (snapshot.identity.user?.accountId?.trim() || null)
+        : null;
+    const identityViewKey =
+      snapshot.identity.status === "signed-in"
+        ? (snapshot.identity.viewKey ?? null)
+        : null;
     const accountLabel =
       snapshot.identity.status === "signed-in"
         ? (snapshot.identity.user?.displayName ??
@@ -417,9 +489,31 @@ export class NimiSessionController {
           "Nimi PC")
         : "Nimi PC";
 
+    const hasActiveAccount =
+      this.activeAccountPoolName !== null && this.activeViewKey !== null;
+    const isDifferentAccount =
+      hasActiveAccount &&
+      ((accountId !== null &&
+        this.activeAccountId !== null &&
+        accountId !== this.activeAccountId) ||
+        (identityViewKey !== null &&
+          this.activeIdentityViewKey !== null &&
+          identityViewKey !== this.activeIdentityViewKey));
+    const isSameSessionReconnect =
+      hasActiveAccount &&
+      !isDifferentAccount &&
+      (this.activeViewKey === viewKey ||
+        (accountId !== null && this.activeAccountId === accountId) ||
+        (options?.retained === true &&
+          (identityViewKey === null ||
+            this.activeIdentityViewKey === identityViewKey)));
+
     // Reconnecting to the SAME authenticated account (e.g. after transient disconnect).
-    if (this.activeViewKey === viewKey && this.activeAccountPoolName !== null) {
+    if (isSameSessionReconnect) {
       this.activeScope = scope;
+      this.activeViewKey = viewKey;
+      if (accountId !== null) this.activeAccountId = accountId;
+      if (identityViewKey !== null) this.activeIdentityViewKey = identityViewKey;
       this.updateState({
         mode: "nimi-account",
         accountLabel,
@@ -435,7 +529,7 @@ export class NimiSessionController {
     }
 
     // Switching FROM a DIFFERENT authenticated account -> purge previous private OPFS pool!
-    if (this.activeViewKey !== null && this.activeViewKey !== viewKey) {
+    if (hasActiveAccount) {
       abortKernelModelCalls("Nimi account switched");
       await shutdownAndResetKernel({
         wipePool: true,
@@ -456,10 +550,14 @@ export class NimiSessionController {
       });
     }
 
-    const accountPoolName = await accountPoolNameForViewKey(viewKey);
+    const poolSeed = accountId ?? viewKey;
+    const accountPoolName = await accountPoolNameForViewKey(poolSeed);
     this.activeScope = scope;
     this.activeViewKey = viewKey;
+    this.activeAccountId = accountId;
+    this.activeIdentityViewKey = identityViewKey;
     this.activeAccountPoolName = accountPoolName;
+    this.deferredGuestImport = null;
     this.updateState({
       mode: "nimi-account",
       syncState: "hydrating",
@@ -467,12 +565,17 @@ export class NimiSessionController {
       viewKey,
       lastError: null,
       conflict: null,
+      conflictSnapshots: [],
       pendingGuestImport,
+      hasDeferredGuestDrafts: false,
     });
 
     try {
       const storage = scope.client.storage as DurableStorageSurface;
       const hydrated = await hydrateDurableLibrary(storage);
+      const conflictSnapshots = await listConflictSnapshots(storage).catch(
+        () => [],
+      );
       this.lastKnownManifestSha256 = hydrated.manifestSha256;
       this.lastKnownSnapshotPath =
         hydrated.manifest?.snapshot.relativePath ?? null;
@@ -493,10 +596,11 @@ export class NimiSessionController {
       this.onLibraryReset?.();
 
       this.updateState({
-        syncState: hydrated.found ? "confirmed" : "confirmed",
+        syncState: "confirmed",
         revision: this.lastConfirmedRevision,
         lastConfirmedAt: hydrated.manifest?.updatedAt ?? null,
         dirty: false,
+        conflictSnapshots,
         lastError: null,
       });
     } catch (error) {
@@ -520,10 +624,21 @@ export class NimiSessionController {
   private async handleScopeCleared(
     snapshot: NimiAppSessionSnapshot,
     forcePurgePrivateState: boolean,
-    retained?: boolean,
+    options?: {
+      readonly retained?: boolean;
+      readonly reason?: NimiScopeChangeReason;
+      readonly explicitSignOut?: boolean;
+    },
   ): Promise<void> {
+    const retained = options?.retained;
+    const explicitSignOut =
+      options?.explicitSignOut === true ||
+      options?.reason === "signed-out" ||
+      (snapshot.runtime?.status === "disconnected" &&
+        snapshot.runtime.reason === "signed-out");
     const signedOutOrRevoked =
       forcePurgePrivateState ||
+      explicitSignOut ||
       snapshot.pendingRevocation ||
       snapshot.identity.status === "signed-out" ||
       snapshot.identity.status === "unavailable" ||
@@ -543,15 +658,31 @@ export class NimiSessionController {
       return;
     }
 
-    // Sign-out / revocation: close & purge private account working OPFS pool + caches!
-    if (this.activeViewKey !== null || this.activeAccountPoolName !== null) {
-      await shutdownAndResetKernel({
-        wipePool: true,
-        reason: "Nimi sign-out or revocation",
-      });
-      clearPrivateLocalStorage();
-      this.resetAccountTracking();
+    const hadPrivateSession =
+      this.activeViewKey !== null ||
+      this.activeAccountPoolName !== null ||
+      this.state.mode === "nimi-account";
+
+    // If already clean in guest mode with no private account pool, do not wipe
+    // guest drafts or clobber guest dirty state; clear any lingering revocation error.
+    if (!hadPrivateSession) {
+      if (explicitSignOut && this.state.lastError !== null) {
+        this.updateState({ lastError: null });
+      }
+      return;
     }
+
+    // Sign-out / revocation / manual-disconnect / cross-account reset:
+    // close & purge private account working OPFS pool + caches!
+    await shutdownAndResetKernel({
+      wipePool: true,
+      reason: explicitSignOut
+        ? "Nimi signed out"
+        : "Nimi sign-out or revocation",
+    });
+    clearPrivateLocalStorage();
+    this.resetAccountTracking();
+    this.deferredGuestImport = null;
 
     configureKernelSession({
       nimiMode: true,
@@ -569,13 +700,17 @@ export class NimiSessionController {
       dirty: false,
       lastError: null,
       conflict: null,
+      conflictSnapshots: [],
       pendingGuestImport: null,
+      hasDeferredGuestDrafts: false,
     });
     this.onLibraryReset?.();
   }
 
   private resetAccountTracking(): void {
     this.activeViewKey = null;
+    this.activeAccountId = null;
+    this.activeIdentityViewKey = null;
     this.activeAccountPoolName = null;
     this.lastKnownManifestSha256 = null;
     this.lastKnownSnapshotPath = null;
@@ -637,18 +772,75 @@ export class NimiSessionController {
       );
     }
     await this.wipeGuestPoolSafely();
-    this.updateState({ pendingGuestImport: null });
+    this.deferredGuestImport = null;
+    this.updateState({
+      pendingGuestImport: null,
+      hasDeferredGuestDrafts: false,
+    });
     this.onLibraryReset?.();
   }
 
   /** Explicit user action: Discard pending guest drafts without importing. */
   async discardPendingGuestDrafts(): Promise<void> {
     await this.wipeGuestPoolSafely();
-    this.updateState({ pendingGuestImport: null });
+    this.deferredGuestImport = null;
+    this.updateState({
+      pendingGuestImport: null,
+      hasDeferredGuestDrafts: false,
+    });
   }
 
   dismissGuestImportPromptForNow(): void {
-    this.updateState({ pendingGuestImport: null });
+    const pending = this.state.pendingGuestImport;
+    if (pending) {
+      this.deferredGuestImport = pending;
+    }
+    this.updateState({
+      pendingGuestImport: null,
+      hasDeferredGuestDrafts: this.deferredGuestImport !== null,
+    });
+  }
+
+  /** Reopens the explicit guest draft import prompt if previously deferred. */
+  reopenGuestImportPrompt(): void {
+    if (!this.deferredGuestImport || this.state.mode !== "nimi-account") return;
+    this.updateState({
+      pendingGuestImport: this.deferredGuestImport,
+      hasDeferredGuestDrafts: false,
+    });
+  }
+
+  /** Builds a local downloadable JSON backup of pending guest draft bundles. */
+  buildPendingGuestDraftDownload(): { blob: Blob; filename: string } | null {
+    const pending = this.state.pendingGuestImport ?? this.deferredGuestImport;
+    if (!pending || pending.bundles.length === 0) return null;
+    const stamp = new Date().toISOString().replace(/[:.]/gu, "-");
+    if (pending.bundles.length === 1) {
+      const json = `${JSON.stringify(pending.bundles[0], null, 2)}\n`;
+      return {
+        blob: new Blob([json], { type: "application/json;charset=utf-8" }),
+        filename: `narralume-guest-draft-${stamp}.narrative.json`,
+      };
+    }
+    const json = `${JSON.stringify({ format: "narralume.guest-drafts/v1", exportedAt: new Date().toISOString(), bundles: pending.bundles }, null, 2)}\n`;
+    return {
+      blob: new Blob([json], { type: "application/json;charset=utf-8" }),
+      filename: `narralume-guest-drafts-${stamp}.json`,
+    };
+  }
+
+  /** Downloads a preserved conflict snapshot (local or remote copy) from Runtime assets. */
+  async downloadConflictSnapshot(
+    relativePath: string,
+  ): Promise<{ bytes: Uint8Array; filename: string }> {
+    const scope = this.activeScope;
+    if (!scope || scope.signal.aborted) {
+      throw new Error("Connect Nimi PC to download preserved conflict copies.");
+    }
+    const storage = scope.client.storage as DurableStorageSurface;
+    const { bytes } = await readAssetBytes(storage.assets, relativePath);
+    const filename = relativePath.split("/").pop() || "narralume-conflict.sqlite";
+    return { bytes, filename };
   }
 
   private async wipeGuestPoolSafely(): Promise<void> {
@@ -685,14 +877,22 @@ export class NimiSessionController {
     if (!result.ok) {
       return false;
     }
-    const needsAccountActivation =
-      this.state.mode !== "nimi-account" ||
-      this.activeViewKey !== result.scope.viewKey;
-    if (needsAccountActivation) {
-      const shell = this.shell ?? getNimiShell();
-      if (shell && !this.shell) {
-        this.attachShell(shell);
-      }
+    const shell = this.shell ?? getNimiShell();
+    if (shell && !this.shell) {
+      this.attachShell(shell);
+    }
+    const targetViewKey =
+      shell?.snapshot.webView?.viewKey ?? result.scope.viewKey;
+    const targetAccountId =
+      shell?.snapshot.identity.status === "signed-in"
+        ? (shell.snapshot.identity.user?.accountId?.trim() || null)
+        : null;
+    const sameActiveSession =
+      this.state.mode === "nimi-account" &&
+      this.activeAccountPoolName !== null &&
+      (this.activeViewKey === targetViewKey ||
+        (targetAccountId !== null && this.activeAccountId === targetAccountId));
+    if (!sameActiveSession) {
       const snapshot =
         shell?.snapshot ??
         ({
@@ -701,7 +901,9 @@ export class NimiSessionController {
           pendingRevocation: false,
         } as unknown as NimiAppSessionSnapshot);
       await this.enqueueTransition(() =>
-        this.activateAuthenticatedScope(result.scope, snapshot),
+        this.activateAuthenticatedScope(result.scope, snapshot, {
+          viewKey: targetViewKey,
+        }),
       );
       if (this.state.pendingGuestImport !== null) {
         // Explicit guest-draft import dialog is now presented; do not auto-overwrite remote.
@@ -719,7 +921,16 @@ export class NimiSessionController {
 
   async resolveConflictKeepLocal(): Promise<void> {
     const conflict = this.state.conflict;
-    if (!conflict || !this.activeScope) return;
+    const scope = this.activeScope;
+    if (!conflict || !scope) return;
+    const storage = scope.client.storage as DurableStorageSurface;
+    // Preserve the superseded remote snapshot under narralume/v1/conflicts/
+    // before advancing the manifest so both conflicting versions stay retrievable.
+    if (conflict.remoteManifest) {
+      await preserveRemoteConflictCopy(storage, conflict.remoteManifest).catch(
+        () => null,
+      );
+    }
     this.lastKnownManifestSha256 = conflict.remoteManifestSha256;
     this.lastConfirmedRevision = Math.max(
       this.lastConfirmedRevision,
@@ -727,8 +938,17 @@ export class NimiSessionController {
     );
     this.lastKnownSnapshotPath =
       conflict.remoteManifest?.snapshot.relativePath ?? null;
-    this.updateState({ conflict: null });
+    // Clear conflict syncState BEFORE calling flushDurableSync so the commit executes.
+    this.updateState({
+      syncState: "syncing",
+      conflict: null,
+      lastError: null,
+    });
     await this.flushDurableSync("conflict-keep-local");
+    const conflictSnapshots = await listConflictSnapshots(storage).catch(
+      () => this.state.conflictSnapshots,
+    );
+    this.updateState({ conflictSnapshots });
   }
 
   async resolveConflictUseRemote(): Promise<void> {
@@ -742,6 +962,9 @@ export class NimiSessionController {
       });
       const storage = scope.client.storage as DurableStorageSurface;
       const hydrated = await hydrateDurableLibrary(storage);
+      const conflictSnapshots = await listConflictSnapshots(storage).catch(
+        () => this.state.conflictSnapshots,
+      );
       this.lastKnownManifestSha256 = hydrated.manifestSha256;
       this.lastKnownSnapshotPath =
         hydrated.manifest?.snapshot.relativePath ?? null;
@@ -761,6 +984,7 @@ export class NimiSessionController {
         revision: this.lastConfirmedRevision,
         lastConfirmedAt: hydrated.manifest?.updatedAt ?? null,
         dirty: false,
+        conflictSnapshots,
       });
     });
   }
@@ -807,9 +1031,13 @@ export class NimiSessionController {
         clientId: this.clientId,
       });
       if (commit.status === "conflict") {
+        const conflictSnapshots = await listConflictSnapshots(storage).catch(
+          () => this.state.conflictSnapshots,
+        );
         this.updateState({
           syncState: "conflict",
           conflict: commit,
+          conflictSnapshots,
           lastError: commit.message,
         });
         return;

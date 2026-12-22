@@ -1144,6 +1144,22 @@ function NimiStorageSection() {
     },
   });
 
+  const downloadConflictMutation = useMutation({
+    mutationFn: async (relativePath: string) => {
+      const { bytes, filename } =
+        await nimiSessionController.downloadConflictSnapshot(relativePath);
+      const blob = new Blob([bytes.slice()], {
+        type: "application/octet-stream",
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    },
+  });
+
   const runAction = async (work: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -1293,6 +1309,15 @@ function NimiStorageSection() {
                   : "Sync to Nimi PC"}
             </button>
           )}
+          {snapshot.hasDeferredGuestDrafts ? (
+            <button
+              type="button"
+              className="settings__tool-link"
+              onClick={() => nimiSessionController.reopenGuestImportPrompt()}
+            >
+              {isZh ? "查看未导入访客草稿" : "Review Guest Drafts"}
+            </button>
+          ) : null}
           <button
             type="button"
             className="settings__tool-link"
@@ -1304,9 +1329,43 @@ function NimiStorageSection() {
               : t("settings.driver.downloadAction")}
           </button>
         </div>
+        {snapshot.conflictSnapshots.length > 0 ? (
+          <div className="settings__nimi-conflicts">
+            <p className="settings__section-note">
+              {isZh
+                ? "已保留的冲突副本（随时可下载核对与恢复）："
+                : "Preserved conflict copies (downloadable anytime for comparison or recovery):"}
+            </p>
+            <div className="settings__tools-links">
+              {snapshot.conflictSnapshots.slice(0, 6).map((entry) => {
+                const label = entry.relativePath.split("/").pop() ?? entry.relativePath;
+                return (
+                  <button
+                    key={entry.relativePath}
+                    type="button"
+                    className="settings__tool-link"
+                    disabled={downloadConflictMutation.isPending}
+                    onClick={() =>
+                      downloadConflictMutation.mutate(entry.relativePath)
+                    }
+                  >
+                    {isZh ? `下载 ${label}` : `Download ${label}`} (
+                    {formatBytes(entry.sizeBytes)})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
         {downloadMutation.isError ? (
           <ErrorNote
             error={downloadMutation.error}
+            title={t("settings.driver.exportErrorTitle")}
+          />
+        ) : null}
+        {downloadConflictMutation.isError ? (
+          <ErrorNote
+            error={downloadConflictMutation.error}
             title={t("settings.driver.exportErrorTitle")}
           />
         ) : null}

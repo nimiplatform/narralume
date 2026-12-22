@@ -875,4 +875,345 @@ describe("NimiSessionController guest-preview isolation, explicit import & sign-
       globalThis.Worker = originalWorker;
     }
   });
+
+  it("preserves unsynced edits across 0.27 transient reconnect (new connection viewKey), clears revocation on explicit signed-out, and wipes previous pool on cross-account switch", async () => {
+    (globalThis as { __NIMI_APP_SHELL_BOOTSTRAP__?: unknown }).__NIMI_APP_SHELL_BOOTSTRAP__ =
+      { appId: "narralume.studio", carrier: "web" };
+
+    const kernelClient = await import("../src/kernel/kernel-client");
+    const { NimiSessionController, accountPoolNameForViewKey } = await import(
+      "../src/nimi/session-controller"
+    );
+
+    const configuredPools: string[] = [];
+    const shutdownCalls: Array<{ wipePool: boolean; reason: string }> = [];
+    vi.spyOn(kernelClient, "configureKernelSession").mockImplementation((cfg) => {
+      if (cfg) configuredPools.push(cfg.poolName);
+    });
+    vi.spyOn(kernelClient, "getActiveKernelSessionConfig").mockReturnValue(null);
+    vi.spyOn(kernelClient, "bootKernel").mockResolvedValue(undefined);
+    vi.spyOn(kernelClient, "getKernelLibrarySummary").mockResolvedValue({
+      ...SAMPLE_SUMMARY,
+      projectCount: 0,
+      projectTitles: [],
+    });
+    vi.spyOn(kernelClient, "exportCheckpointedKernelDb").mockResolvedValue({
+      bytes: new TextEncoder().encode("SQLite offline edits checkpoint"),
+      checkpoint: { busy: 0, log: 0, checkpointed: 0 },
+      summary: SAMPLE_SUMMARY,
+    });
+    vi.spyOn(kernelClient, "shutdownAndResetKernel").mockImplementation(
+      async (opts) => {
+        shutdownCalls.push({
+          wipePool: opts.wipePool,
+          reason: opts.reason ?? "",
+        });
+      },
+    );
+    vi.spyOn(kernelClient, "abortKernelModelCalls").mockImplementation(
+      () => undefined,
+    );
+    vi.spyOn(kernelClient, "updateWorkerSlotStatus").mockImplementation(
+      () => undefined,
+    );
+
+    const listeners = new Map<string, Set<(event: CustomEvent) => void>>();
+    const aliceStorage = new InMemoryRuntimeStorage();
+    const bobStorage = new InMemoryRuntimeStorage();
+
+    const scopeAlice1 = {
+      appId: "narralume.studio",
+      viewKey: "connection-1",
+      signal: new AbortController().signal,
+      client: { storage: aliceStorage },
+    } as unknown as NimiAppScope;
+
+    const mockShell = {
+      scope: scopeAlice1 as NimiAppScope | null,
+      snapshot: {
+        identity: {
+          status: "signed-in",
+          viewKey: "identity-1",
+          signal: new AbortController().signal,
+          user: { displayName: "Alice", accountId: "acct-alice" },
+        },
+        runtime: { status: "connected", scope: scopeAlice1 },
+        webView: { viewKey: "web-1-1", scope: scopeAlice1 },
+        busy: "none",
+        issue: null,
+        pendingRevocation: false,
+      } as Record<string, unknown>,
+      getSlotState: () => null,
+      addEventListener: (type: string, fn: (event: CustomEvent) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      dispatch: (type: string, detail: unknown) => {
+        for (const fn of listeners.get(type) ?? []) {
+          fn(new CustomEvent(type, { detail }));
+        }
+      },
+    };
+
+    const controller = new NimiSessionController();
+    (controller as unknown as { attachShell: (s: NimiShellElement) => void }).attachShell(
+      mockShell as unknown as NimiShellElement,
+    );
+
+    // 1. Connect Alice on web view `web-1-1` with connection-1
+    mockShell.dispatch("nimi:scope-change", {
+      scope: scopeAlice1,
+      viewKey: "web-1-1",
+      retained: false,
+      reason: "connected",
+    });
+    await (controller as unknown as { transitionQueue: Promise<void> }).transitionQueue;
+    expect(controller.getSnapshot().mode).toBe("nimi-account");
+    expect(controller.getSnapshot().viewKey).toBe("web-1-1");
+    expect(configuredPools).toContain(await accountPoolNameForViewKey("acct-alice"));
+
+    // 2. Transient disconnect (retained: true) -> keeps pool, marks dirty-offline
+    mockShell.scope = null;
+    mockShell.snapshot = {
+      ...mockShell.snapshot,
+      runtime: { status: "recovering" },
+      webView: { viewKey: "web-1-1", scope: null },
+    };
+    mockShell.dispatch("nimi:scope-change", {
+      scope: null,
+      viewKey: "web-1-1",
+      retained: true,
+      reason: "transient-disconnect",
+    });
+    await (controller as unknown as { transitionQueue: Promise<void> }).transitionQueue;
+    expect(controller.getSnapshot().mode).toBe("nimi-account");
+    expect(controller.getSnapshot().syncState).toBe("dirty-offline");
+    expect(shutdownCalls.some((c) => c.wipePool)).toBe(false);
+
+    // 3. Reconnect with incremented `scope.viewKey = "connection-2"` on SAME `web-1-1` (retained: true)!
+    // MUST NOT wipe OPFS pool; MUST flush unsynced edits!
+    const scopeAlice2 = {
+      appId: "narralume.studio",
+      viewKey: "connection-2",
+      signal: new AbortController().signal,
+      client: { storage: aliceStorage },
+    } as unknown as NimiAppScope;
+    mockShell.scope = scopeAlice2;
+    mockShell.snapshot = {
+      ...mockShell.snapshot,
+      runtime: { status: "connected", scope: scopeAlice2 },
+      webView: { viewKey: "web-1-1", scope: scopeAlice2 },
+    };
+    mockShell.dispatch("nimi:scope-change", {
+      scope: scopeAlice2,
+      viewKey: "web-1-1",
+      retained: true,
+      reason: "connected",
+    });
+    await (controller as unknown as { transitionQueue: Promise<void> }).transitionQueue;
+    expect(shutdownCalls.some((c) => c.wipePool)).toBe(false);
+    expect(controller.getSnapshot().mode).toBe("nimi-account");
+    expect(controller.getSnapshot().syncState).toBe("confirmed");
+    expect(controller.getSnapshot().revision).toBe(1);
+
+    // 4. Cross-account switch to Bob (`acct-bob`, `web-2-3`) -> MUST wipe Alice's pool!
+    window.localStorage.setItem("narralume:assistant-conversation:alice", "secret");
+    const scopeBob = {
+      appId: "narralume.studio",
+      viewKey: "connection-3",
+      signal: new AbortController().signal,
+      client: { storage: bobStorage },
+    } as unknown as NimiAppScope;
+    mockShell.scope = scopeBob;
+    mockShell.snapshot = {
+      identity: {
+        status: "signed-in",
+        viewKey: "identity-2",
+        signal: new AbortController().signal,
+        user: { displayName: "Bob", accountId: "acct-bob" },
+      },
+      runtime: { status: "connected", scope: scopeBob },
+      webView: { viewKey: "web-2-3", scope: scopeBob },
+      busy: "none",
+      issue: null,
+      pendingRevocation: false,
+    };
+    mockShell.dispatch("nimi:scope-change", {
+      scope: scopeBob,
+      viewKey: "web-2-3",
+      retained: false,
+      reason: "connected",
+    });
+    await (controller as unknown as { transitionQueue: Promise<void> }).transitionQueue;
+    expect(shutdownCalls.some((c) => c.wipePool)).toBe(true);
+    expect(
+      window.localStorage.getItem("narralume:assistant-conversation:alice"),
+    ).toBeNull();
+    expect(controller.getSnapshot().accountLabel).toBe("Bob");
+    expect(configuredPools).toContain(await accountPoolNameForViewKey("acct-bob"));
+
+    // 5. Explicit signed-out clears revocation/private state cleanly
+    mockShell.scope = null;
+    mockShell.snapshot = {
+      identity: { status: "signed-out" },
+      runtime: { status: "disconnected", reason: "signed-out" },
+      webView: null,
+      busy: "none",
+      issue: null,
+      pendingRevocation: false,
+    };
+    mockShell.dispatch("nimi:scope-change", {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: "signed-out",
+    });
+    await (controller as unknown as { transitionQueue: Promise<void> }).transitionQueue;
+    expect(controller.getSnapshot().mode).toBe("guest");
+    expect(controller.getSnapshot().lastError).toBeNull();
+    expect(controller.getSnapshot().viewKey).toBeNull();
+  });
+
+  it("keeps BOTH conflicting versions retrievable across conflict resolution (resolveConflictKeepLocal and resolveConflictUseRemote)", async () => {
+    (globalThis as { __NIMI_APP_SHELL_BOOTSTRAP__?: unknown }).__NIMI_APP_SHELL_BOOTSTRAP__ =
+      { appId: "narralume.studio", carrier: "web" };
+
+    const kernelClient = await import("../src/kernel/kernel-client");
+    const { NimiSessionController } = await import(
+      "../src/nimi/session-controller"
+    );
+
+    vi.spyOn(kernelClient, "configureKernelSession").mockImplementation(() => undefined);
+    vi.spyOn(kernelClient, "getActiveKernelSessionConfig").mockReturnValue(null);
+    vi.spyOn(kernelClient, "bootKernel").mockResolvedValue(undefined);
+    vi.spyOn(kernelClient, "getKernelLibrarySummary").mockResolvedValue({
+      ...SAMPLE_SUMMARY,
+      projectCount: 0,
+      projectTitles: [],
+    });
+    vi.spyOn(kernelClient, "shutdownAndResetKernel").mockResolvedValue(undefined);
+    vi.spyOn(kernelClient, "updateWorkerSlotStatus").mockImplementation(() => undefined);
+
+    const storage = new InMemoryRuntimeStorage();
+    const rev1Bytes = new TextEncoder().encode("SQLite format 3\0rev1-base");
+    const rev2RemoteBytes = new TextEncoder().encode("SQLite format 3\0rev2-remote-peer");
+    const rev2LocalBytes = new TextEncoder().encode("SQLite format 3\0rev2-local-author");
+
+    const rev1 = await commitDurableSnapshot(storage, {
+      dbBytes: rev1Bytes,
+      summary: SAMPLE_SUMMARY,
+      previousRevision: 0,
+      expectedManifestSha256: null,
+      previousSnapshotPath: null,
+      clientId: "peer-1",
+    });
+    expect(rev1.status).toBe("confirmed");
+    if (rev1.status !== "confirmed") throw new Error("expected rev1");
+
+    const scope = {
+      appId: "narralume.studio",
+      viewKey: "acct-conflict",
+      signal: new AbortController().signal,
+      client: { storage },
+    } as unknown as NimiAppScope;
+
+    const controller = new NimiSessionController();
+    const listeners = new Map<string, Set<(event: CustomEvent) => void>>();
+    const mockShell = {
+      scope,
+      snapshot: {
+        identity: {
+          status: "signed-in",
+          viewKey: "identity-1",
+          signal: new AbortController().signal,
+          user: { displayName: "Author", accountId: "acct-conflict" },
+        },
+        runtime: { status: "connected", scope },
+        webView: { viewKey: "web-1-1", scope },
+        busy: "none",
+        issue: null,
+        pendingRevocation: false,
+      },
+      getSlotState: () => null,
+      addEventListener: (type: string, fn: (event: CustomEvent) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      dispatch: (type: string, detail: unknown) => {
+        for (const fn of listeners.get(type) ?? []) {
+          fn(new CustomEvent(type, { detail }));
+        }
+      },
+    };
+    (controller as unknown as { attachShell: (s: NimiShellElement) => void }).attachShell(
+      mockShell as unknown as NimiShellElement,
+    );
+    mockShell.dispatch("nimi:scope-change", {
+      scope,
+      viewKey: "web-1-1",
+      retained: false,
+      reason: "connected",
+    });
+    await (controller as unknown as { transitionQueue: Promise<void> }).transitionQueue;
+    expect(controller.getSnapshot().revision).toBe(1);
+
+    // Another device advances remote to rev2
+    const rev2Remote = await commitDurableSnapshot(storage, {
+      dbBytes: rev2RemoteBytes,
+      summary: SAMPLE_SUMMARY,
+      previousRevision: 1,
+      expectedManifestSha256: rev1.manifestSha256,
+      previousSnapshotPath: rev1.manifest.snapshot.relativePath,
+      clientId: "peer-2",
+    });
+    expect(rev2Remote.status).toBe("confirmed");
+
+    // Local device flushes conflicting local edit -> conflict detected!
+    vi.spyOn(kernelClient, "exportCheckpointedKernelDb").mockResolvedValue({
+      bytes: rev2LocalBytes,
+      checkpoint: { busy: 0, log: 0, checkpointed: 0 },
+      summary: SAMPLE_SUMMARY,
+    });
+    await controller.flushDurableSync("local-edit");
+    expect(controller.getSnapshot().syncState).toBe("conflict");
+    expect(controller.getSnapshot().conflict?.localConflictSnapshotPath).toMatch(
+      /^narralume\/v1\/conflicts\/conflict-/,
+    );
+
+    // Author chooses Keep Local Copy -> MUST actually commit rev3 AND preserve remote rev2 under conflicts/!
+    await controller.resolveConflictKeepLocal();
+    expect(controller.getSnapshot().syncState).toBe("confirmed");
+    expect(controller.getSnapshot().conflict).toBeNull();
+    expect(controller.getSnapshot().revision).toBe(3);
+
+    // Active manifest now holds local author's copy
+    const activeAfterKeep = await hydrateDurableLibrary(storage);
+    expect(new TextDecoder().decode(activeAfterKeep.dbBytes!)).toBe(
+      "SQLite format 3\0rev2-local-author",
+    );
+
+    // BOTH conflicting snapshots exist in conflictSnapshots and are downloadable!
+    const preserved = controller.getSnapshot().conflictSnapshots;
+    const localBackup = preserved.find((e) =>
+      e.relativePath.includes("/conflict-"),
+    );
+    const remoteBackup = preserved.find((e) =>
+      e.relativePath.includes("/remote-rev-000002-"),
+    );
+    expect(localBackup).toBeDefined();
+    expect(remoteBackup).toBeDefined();
+
+    const downloadedLocal = await controller.downloadConflictSnapshot(
+      localBackup!.relativePath,
+    );
+    const downloadedRemote = await controller.downloadConflictSnapshot(
+      remoteBackup!.relativePath,
+    );
+    expect(new TextDecoder().decode(downloadedLocal.bytes)).toBe(
+      "SQLite format 3\0rev2-local-author",
+    );
+    expect(new TextDecoder().decode(downloadedRemote.bytes)).toBe(
+      "SQLite format 3\0rev2-remote-peer",
+    );
+  });
 });

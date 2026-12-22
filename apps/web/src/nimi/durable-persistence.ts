@@ -1,7 +1,10 @@
 import type { NimiAppScope } from "@nimiplatform/app-shell";
-import type {
-  NimiLocalAppAssetRecord,
-  NimiLocalAppAssetsClient,
+import {
+  isNimiStorageAlreadyExistsError,
+  isNimiStorageConflictError,
+  isNimiStorageNotFoundError,
+  type NimiLocalAppAssetRecord,
+  type NimiLocalAppAssetsClient,
 } from "@nimiplatform/sdk/app";
 
 import type { KernelLibrarySummary } from "../kernel/nimi-bridge-protocol";
@@ -44,6 +47,13 @@ export interface HydratedLibraryResult {
   readonly manifest: NarraLumeDurableManifest | null;
   readonly manifestSha256: string | null;
   readonly dbBytes: Uint8Array | null;
+}
+
+export interface DurableConflictSnapshotEntry {
+  readonly relativePath: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+  readonly updatedAt: string;
 }
 
 export interface DurableCommitConflict {
@@ -147,6 +157,7 @@ function normalizeErrorText(error: unknown): {
 }
 
 export function isNotFoundError(error: unknown): boolean {
+  if (isNimiStorageNotFoundError(error)) return true;
   const info = normalizeErrorText(error);
   if (!info) return false;
   return (
@@ -160,6 +171,12 @@ export function isNotFoundError(error: unknown): boolean {
 }
 
 export function isConflictError(error: unknown): boolean {
+  if (
+    isNimiStorageConflictError(error) ||
+    isNimiStorageAlreadyExistsError(error)
+  ) {
+    return true;
+  }
   const info = normalizeErrorText(error);
   if (!info) return false;
   return (
@@ -400,6 +417,70 @@ export async function commitDurableSnapshot(
         "Another session updated your Nimi PC library before this save completed. Both versions have been preserved.",
     };
   }
+}
+
+/**
+ * Lists preserved conflict copies stored under `narralume/v1/conflicts/`,
+ * sorted newest-first so both conflicting versions remain retrievable.
+ */
+export async function listConflictSnapshots(
+  storage: DurableStorageSurface,
+): Promise<DurableConflictSnapshotEntry[]> {
+  try {
+    const listing = await storage.assets.list({
+      prefix: DURABLE_CONFLICT_PREFIX,
+      pageSize: 100,
+    });
+    return [...listing.assets]
+      .sort((left, right) => right.relativePath.localeCompare(left.relativePath))
+      .map((entry) => ({
+        relativePath: entry.relativePath,
+        sizeBytes: entry.sizeBytes,
+        sha256: entry.sha256,
+        updatedAt: entry.updatedAt,
+      }));
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+/**
+ * Copies the superseded remote snapshot into `narralume/v1/conflicts/` before
+ * resolving a conflict in favor of the local copy, ensuring the remote version
+ * remains retrievable even after future snapshot pruning.
+ */
+export async function preserveRemoteConflictCopy(
+  storage: DurableStorageSurface,
+  remoteManifest: NarraLumeDurableManifest,
+  now = new Date().toISOString(),
+): Promise<string> {
+  const remoteRead = await readAssetBytes(
+    storage.assets,
+    remoteManifest.snapshot.relativePath,
+  );
+  const actualSha = await computePrefixedSha256(remoteRead.bytes);
+  if (actualSha !== remoteManifest.snapshot.sha256) {
+    throw new Error(
+      `Remote conflict snapshot integrity mismatch for ${remoteManifest.snapshot.relativePath}: expected ${remoteManifest.snapshot.sha256}, got ${actualSha}`,
+    );
+  }
+  const shortHash = actualSha.slice("sha256:".length, "sha256:".length + 12);
+  const paddedRev = String(remoteManifest.revision).padStart(6, "0");
+  const stamp = now.replace(/[^0-9]/gu, "").slice(0, 14);
+  const preservedPath = `${DURABLE_CONFLICT_PREFIX}remote-rev-${paddedRev}-${stamp}-${shortHash}.sqlite`;
+  await storage.assets.write({
+    relativePath: preservedPath,
+    body:
+      remoteRead.bytes.byteLength > ASSET_WRITE_CHUNK_BYTES
+        ? asChunkedStream(remoteRead.bytes)
+        : remoteRead.bytes,
+    mediaType: "application/octet-stream",
+    overwrite: true,
+  });
+  return preservedPath;
 }
 
 async function pruneOldSnapshots(

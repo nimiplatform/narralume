@@ -18,12 +18,16 @@ export type ClassifiedNimiSlotPosture = "unset" | "ready" | "blocked";
  * Classifies `@nimiplatform/app-shell` `NimiShellSlotState` posture identically
  * to `nimi-shell.ts`'s `classifySlotPosture`:
  * - `"unset"`: missing, `posture === "not-configured"`, or `source === "unset"`
- * - `"ready"`: strictly `"local-configured" | "cloud-configured" | "external-configured"`
- * - `"blocked"`: any other posture (e.g. `"local-unavailable"`, `"cloud-unavailable"`, `"unavailable"`)
+ * - `"ready"`: `ready === true` when present, or strictly `"local-configured" | "cloud-configured" | "external-configured"`
+ * - `"blocked"`: `ready === false` (e.g. retained transient disconnect) or any unavailable/blocked posture
  */
 export function classifyNimiSlotPosture(
   state:
-    | { readonly source?: string; readonly posture?: string }
+    | {
+        readonly source?: string;
+        readonly posture?: string;
+        readonly ready?: boolean;
+      }
     | null
     | undefined,
 ): ClassifiedNimiSlotPosture {
@@ -33,6 +37,9 @@ export function classifyNimiSlotPosture(
     state.source === "unset"
   ) {
     return "unset";
+  }
+  if (typeof state.ready === "boolean") {
+    return state.ready ? "ready" : "blocked";
   }
   if (
     state.posture === "local-configured" ||
@@ -48,6 +55,7 @@ export interface NimiSlotMetadata {
   readonly modelName: string;
   readonly source: string;
   readonly posture: string;
+  readonly ready?: boolean;
 }
 
 export interface NimiSlotAvailabilitySnapshot {
