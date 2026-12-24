@@ -33,4 +33,4 @@ All AI routing and credentials are managed by Nimi Center on your Nimi PC—Narr
 ## Help and source
 
 - Source and documentation: https://github.com/abligail/narralume
-- Issue tracker and support: https://github.com/abligail/narralume/issues
+- Issue tracker and support: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)

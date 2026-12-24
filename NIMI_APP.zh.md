@@ -33,4 +33,4 @@
 ## 帮助与源码
 
 - 项目源码与文档：https://github.com/abligail/narralume
-- 问题反馈与支持：https://github.com/abligail/narralume/issues
+- 问题反馈与支持：[Nimi Issues](https://github.com/nimiplatform/nimi/issues)
